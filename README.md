@@ -54,9 +54,9 @@ Points à retenir :
 
 ## Contact commercial
 
-Tu veux installer Talkaz chez tes clients, l'intégrer à une offre, ou obtenir un accord de marque ? Écris à TOLTEK.
+Tu veux installer Talkaz chez tes clients, l'intégrer à une offre, ou obtenir un accord de marque ? Ouvre une discussion dans l'onglet **Discussions** de ce dépôt GitHub : https://github.com/Math-MMO/talkaz-addon/discussions.
 
-- Contact : **À REMPLIR**
+Pour une faille de sécurité, n'utilise pas les discussions : suis [SECURITY.md](SECURITY.md).
 
 ## Sécurité
 

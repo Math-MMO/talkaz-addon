@@ -4,8 +4,7 @@
 
 N'ouvre pas de ticket public.
 
-1. Utilise « Report a vulnerability » dans l'onglet **Security** de ce dépôt GitHub (signalement privé).
-2. Ou écris à TOLTEK : **À REMPLIR**.
+Utilise « Report a vulnerability » dans l'onglet **Security** de ce dépôt GitHub : https://github.com/Math-MMO/talkaz-addon/security/advisories/new. Seul TOLTEK voit ton signalement.
 
 Donne la version de Talkaz, les étapes pour reproduire et l'effet.
 

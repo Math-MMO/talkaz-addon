@@ -1,5 +1,8 @@
 # Talkaz
 
+## 1.2.3
+- Une maison sans jeton Home Assistant personnel démarre avec l'accès donné par Home Assistant lui-même.
+
 ## 1.2.2
 - Correction : une session créée pendant l'écriture du fichier des sessions pouvait être supprimée à tort (le téléphone recevait alors « Clé d'accès requise »).
 
