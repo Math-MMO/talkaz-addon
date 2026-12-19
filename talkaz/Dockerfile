@@ -57,6 +57,10 @@ RUN set -eu; \
        '{versionCode:.versionCode, versionName:.versionName, sha256:.sha256, size:$size, certSha256:$cert}' /tmp/build/apk.json > /app/apk/talkaz-apk.json; \
     rm -rf /tmp/apk /tmp/build
 
+# The base image starts /init (s6-overlay), which hides the container environment from CMD unless this is set.
+# Without it, run.sh cannot see SUPERVISOR_TOKEN (the Home Assistant access of a new house).
+ENV S6_KEEP_ENV=1
+
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
