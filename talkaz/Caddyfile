@@ -1,0 +1,16 @@
+{
+	auto_https off
+	admin off
+	storage file_system /data/caddy
+	servers {
+		listener_wrappers {
+			http_redirect
+			tls
+		}
+	}
+}
+# Certificate chosen by run.sh (scripts/tls-init.mjs): the options tls_cert / tls_key if filled, else the certificate made for this house.
+https://:8443 {
+	tls {$TLS_CERT_FILE} {$TLS_KEY_FILE}
+	reverse_proxy 127.0.0.1:8787
+}

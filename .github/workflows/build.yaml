@@ -1,0 +1,72 @@
+name: Build
+
+# Construit l'image du module pour aarch64 et amd64, puis la publie sur GHCR.
+# Le déclencheur est la publication d'une Release (tag vX.Y.Z) : l'APK signé doit déjà être attaché à cette Release.
+# La clé de signature de l'APK n'est jamais dans ce dépôt ni dans ce workflow.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:   # essai : construit sans publier
+  pull_request:
+    paths: ['talkaz/**', '.github/workflows/build.yaml']
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Audit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Audit du dépôt
+        run: scripts/audit.sh
+
+  build:
+    name: Build ${{ matrix.arch }}
+    needs: audit
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read     # lire le code
+      id-token: write    # signature Cosign (jeton OIDC)
+      packages: write    # publier sur GHCR
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+            image: ghcr.io/math-mmo/talkaz-aarch64
+          - arch: amd64
+            os: ubuntu-24.04
+            image: ghcr.io/math-mmo/talkaz-amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Lire la version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          conf=$(sed -n 's/^version: *"\([^"]*\)".*/\1/p' talkaz/config.yaml)
+          [ -n "$conf" ] || { echo "::error::version introuvable dans talkaz/config.yaml"; exit 1; }
+          if [ "$EVENT" = release ] && [ "$TAG" != "v$conf" ]; then
+            echo "::error::Le tag $TAG ne correspond pas à la version $conf de talkaz/config.yaml"; exit 1
+          fi
+          echo "version=$conf" >> "$GITHUB_OUTPUT"
+
+      - name: Construire (et publier si c'est une Release)
+        uses: home-assistant/builder/actions/build-image@7412f0023ea9b6e58e8bb5059f1660f51376f49a # 2026.09.0
+        with:
+          arch: ${{ matrix.arch }}
+          context: talkaz
+          image: ${{ matrix.image }}
+          image-tags: |
+            ${{ steps.version.outputs.version }}
+            latest
+          version: ${{ steps.version.outputs.version }}
+          push: ${{ github.event_name == 'release' && 'true' || 'false' }}
+          cosign: ${{ github.event_name == 'release' && 'true' || 'false' }}
+          skip-existing: ${{ github.event_name == 'release' && steps.version.outputs.version || '' }}
+          container-registry-password: ${{ secrets.GITHUB_TOKEN }}

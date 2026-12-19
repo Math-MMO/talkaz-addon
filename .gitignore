@@ -1,0 +1,11 @@
+.DS_Store
+.env
+.env.*
+*.pem
+*.key
+*.jks
+*.p12
+*.apk
+devices.json
+node_modules/
+*.log

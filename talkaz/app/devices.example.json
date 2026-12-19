@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "devices": [
+    {"id": "salon", "name": "Éclairage du salon", "room": "salon", "type": "light", "aliases": ["salon", "séjour"], "capabilities": ["on_off", "read"], "permissions": {"read": true, "control": true}, "connector": "ha", "ref": "light.salon"},
+    {"id": "cuisine", "name": "Éclairage de la cuisine", "room": "cuisine", "type": "light", "aliases": ["cuisine"], "capabilities": ["on_off", "read"], "permissions": {"read": true, "control": true}, "connector": "ha", "ref": "light.cuisine"},
+    {"id": "chambre", "name": "Éclairage de la chambre", "room": "chambre", "type": "light", "aliases": ["chambre"], "capabilities": ["on_off", "read"], "permissions": {"read": true, "control": true}, "connector": "ha", "ref": "light.chambre"},
+    {"id": "salle-de-bain", "name": "Éclairage de la salle de bain", "room": "salle de bain", "type": "light", "aliases": ["salle de bain", "plafonnier de la salle de bain"], "capabilities": ["on_off", "read"], "permissions": {"read": true, "control": true}, "connector": "ha", "ref": "light.salle_de_bain"},
+    {"id": "temperature", "name": "Température du salon", "room": "salon", "type": "sensor", "aliases": ["température du salon", "température salon"], "capabilities": ["read"], "permissions": {"read": true, "control": false}, "connector": "ha", "ref": "sensor.temperature_salon"}
+  ]
+}

@@ -1,0 +1,7 @@
+# Exceptions de l'audit. Format : fichier|motif ERE de la ligne. Une ligne = un fichier, un motif.
+# Toute exception qui ne correspond plus à rien fait échouer l'audit.
+#
+# 172.30.32.2 : adresse fixe de la passerelle ingress du Supervisor de Home Assistant. Ce n'est pas une adresse de maison.
+talkaz/app/src/server/config.mjs|172\.30\.32\.2
+talkaz/app/src/server/ingress.mjs|172\.30\.32\.2
+talkaz/config.yaml|172\.30\.32\.2

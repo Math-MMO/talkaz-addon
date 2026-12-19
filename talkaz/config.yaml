@@ -1,0 +1,77 @@
+name: Talkaz
+version: "1.0.1"
+slug: talkaz
+description: Assistant vocal local pour l'habitat (Home Assistant, observation Loxone).
+url: https://github.com/Math-MMO/talkaz-addon
+image: ghcr.io/math-mmo/talkaz-{arch}
+arch:
+  - aarch64
+  - amd64
+init: false
+stdin: true
+startup: application
+boot: auto
+# Accès à Home Assistant par le proxy du Supervisor : aucun jeton à copier (http://supervisor/core/api, ws://supervisor/core/websocket).
+homeassistant_api: true
+# Rôle par défaut : sert seulement à lire les adresses du réseau (GET /network/info) pour le QR de mise en service.
+hassio_api: true
+# Page d'installation dans Home Assistant. Le serveur n'écoute sur ce port que pour la passerelle ingress (172.30.32.2).
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:microphone
+panel_title: Talkaz
+panel_admin: true
+ports:
+  8443/tcp: 8443
+ports_description:
+  8443/tcp: "HTTPS (réseau local uniquement). HTTP est redirigé vers HTTPS."
+# Valeurs par défaut d'une maison neuve : rien de secret, rien de propre à une maison.
+# Les options devices_json et legacy_app_key restent absentes : elles servent seulement aux anciennes installations.
+options:
+  mode: ha
+  home_name: "Ma maison"
+  host_addresses: ""
+  ha_url: ""
+  ha_token: ""
+  loxone_url: ""
+  loxone_user: ""
+  loxone_password: ""
+  loxone_visu_password: ""
+  loxone_public_key_sha256: ""
+  notify_service: ""
+  # Empreinte du certificat de signature de l'application TOLTEK. C'est un certificat public, pas un secret.
+  apk_cert_sha256: "fa2f350269b7739e6f5e92ed7f80df249dbbe92344530aaa365b077c05cac57b"
+  apk_url: ""
+  tls_cert: ""
+  tls_key: ""
+  device_source: exposed
+  ha_assist_fallback: true
+  ai_base_url: ""
+  ai_model: ""
+  ai_api_key: ""
+  ai_reasoning_effort: ""
+schema:
+  mode: list(ha|demo)
+  home_name: str?
+  host_addresses: str?
+  ha_url: str?
+  ha_token: password?
+  legacy_app_key: password?
+  app_key: password?
+  loxone_url: str?
+  loxone_user: str?
+  loxone_password: password?
+  loxone_visu_password: password?
+  loxone_public_key_sha256: str?
+  notify_service: str?
+  apk_cert_sha256: str?
+  apk_url: str?
+  tls_cert: str?
+  tls_key: password?
+  devices_json: str?
+  device_source: list(exposed|devices_json)?
+  ha_assist_fallback: bool?
+  ai_base_url: str?
+  ai_model: str?
+  ai_api_key: password?
+  ai_reasoning_effort: str?
