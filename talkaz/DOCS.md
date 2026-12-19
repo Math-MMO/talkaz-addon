@@ -24,27 +24,46 @@ Avant de commencer :
    - Laisse vides les options `ai_*` : l'assistant IA reste désactivé.
 4. Clique **Enregistrer**. Ouvre l'onglet **Informations** et clique **Démarrer**. Active **Démarrer au démarrage**. Au premier démarrage, Talkaz s'ajoute seul à la barre latérale. S'il n'y est pas, active **Afficher dans la barre latérale**.
 5. Lis l'onglet **Journal**. Le premier démarrage écrit « Certificat de la maison créé ».
-6. Ouvre **Talkaz** dans la barre latérale. La page montre le nom de la maison, ses adresses, l'état de Home Assistant et de Loxone, et un **QR de mise en service**.
-7. Sur le téléphone, ouvre l'application Talkaz, choisis **Ajouter une maison**, et scanne le QR. Le QR vaut 30 minutes et ne sert qu'une fois.
-8. L'application demande l'empreinte ou le visage. Accepte. Le téléphone devient **administrateur**.
-9. Pour inviter un autre téléphone : **Réglages > Inviter un téléphone** dans l'application. Choisis le rôle, donne un nom, confirme avec ton empreinte. Un QR s'affiche (10 minutes, un seul scan).
-10. Sur le nouveau téléphone, l'application affiche un code à 6 chiffres. Sur un téléphone administrateur : **Réglages > Appareils**, ouvre la clé en attente, tape le code, confirme.
-11. Dis une phrase à voix haute pour vérifier (« allume le salon »).
+6. Expose à Assist les appareils que la maison commande à la voix : **Paramètres > Assistants vocaux > Exposer**. Talkaz ne voit que ceux-là. Les serrures, l'alarme, les portails, les portes de garage et les caméras ne se commandent jamais à la voix, même exposés.
 
-### Avec un seul téléphone
+## Mettre en service le premier téléphone
 
-Home Assistant (application Companion) et Talkaz sont sur le même écran : le téléphone ne peut pas scanner son propre QR.
-1. Sur le téléphone, ouvre Home Assistant, puis la page Talkaz. Descends à « Mise en service ».
-2. Touche **Télécharger l'application**, ouvre le fichier et accepte l'installation.
-3. Reviens sur la page Talkaz dans Home Assistant. Touche **Ouvrir dans Talkaz**. Talkaz s'ouvre et affiche la maison. Confirme.
+Le premier téléphone devient **administrateur** de la maison. C'est en général celui du propriétaire.
+
+Sur ce téléphone, dans l'application Home Assistant (Companion) :
+1. Ouvre **Talkaz** dans la barre latérale.
+2. Touche **Télécharger l'application**. Ouvre le fichier et accepte l'installation.
+3. Reviens sur la page Talkaz. Touche **Ouvrir dans Talkaz**. Talkaz s'ouvre et affiche la maison. Confirme.
 4. Si rien ne s'ouvre : touche **Copier le lien**, ouvre Talkaz, puis choisis **Coller l'invitation**.
-5. Le lien vaut 30 minutes et ne sert qu'une fois. Il donne accès à la maison : ne l'envoie à personne.
+5. Dans Talkaz, touche **Activer l'empreinte**. L'empreinte sert à désarmer l'alarme.
+6. Dis une phrase à voix haute pour vérifier (« allume le salon »).
 
-### Si tous les téléphones sont perdus
+Le lien vaut 30 minutes et ne sert qu'une fois. Il donne accès à la maison : ne l'envoie à personne.
+
+**Avec un deuxième appareil** (la tablette de l'installateur, par exemple) : ouvre la page Talkaz dans Home Assistant sur cet appareil. Sur le téléphone, installe Talkaz, choisis **Scanner le QR** et scanne le **QR de mise en service** affiché. Le QR vaut 30 minutes et ne sert qu'une fois.
+
+## Ajouter la famille
+
+Chaque proche a son propre compte Home Assistant, **sans** droits d'administrateur. Il fait tout depuis son téléphone, sans QR.
+
+1. Un administrateur crée le compte du proche : **Paramètres > Personnes > Ajouter une personne**, avec connexion autorisée.
+2. Le proche se connecte à Home Assistant sur son téléphone et ouvre **Talkaz** dans la barre latérale.
+3. Il touche **Télécharger l'application** et l'installe.
+4. Il revient sur la page Talkaz et touche **Ouvrir dans Talkaz**. Il devient **membre** de la maison.
+5. Pour désarmer l'alarme à la voix, il touche **Activer l'empreinte** dans Talkaz. Un code à 6 chiffres s'affiche.
+6. Les administrateurs reçoivent une notification. Sur un téléphone administrateur : ouvre Talkaz, ouvre la demande, vérifie que le code est le même sur les deux téléphones, puis touche **Oui, identique**.
+
+Limites : 3 téléphones par compte Home Assistant. Un membre pilote la maison, mais ne gère pas les appareils.
+
+Pour les notifications sur le téléphone des administrateurs, remplis l'option `notify_services` (par exemple `notify.mobile_app_telephone_de_paul`). Sans elle, la demande s'affiche seulement dans les notifications de Home Assistant.
+
+**Pour inviter un téléphone sans compte Home Assistant** : dans Talkaz, **Réglages > Inviter un téléphone**. Choisis le rôle, donne un nom, confirme avec ton empreinte. Le nouveau téléphone scanne le QR affiché (10 minutes, un seul scan).
+
+## Si tous les téléphones sont perdus
 
 Ouvre la page Talkaz dans Home Assistant. Retire les appareils perdus. Si aucun administrateur ne reste, le QR de mise en service revient tout seul. Sinon clique **Nouvelle mise en service**.
 
-### Dépannage
+## Dépannage
 
 | Constat | Cause probable | Action |
 | --- | --- | --- |

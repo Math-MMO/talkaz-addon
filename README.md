@@ -31,8 +31,9 @@ Avant de commencer :
 9. Installe l'application sur le téléphone : touche **Télécharger l'application** sur cette page, puis ouvre le fichier.
 10. Avec un seul téléphone : sur la page Talkaz, touche **Ouvrir dans Talkaz**. Talkaz s'ouvre et affiche la maison. Confirme.
     Avec deux téléphones : scanne le QR depuis l'application (**Ajouter une maison**).
-11. Accepte l'empreinte ou le visage quand l'application le demande.
+11. Dans Talkaz, touche **Activer l'empreinte**. Elle sert à désarmer l'alarme.
 12. Expose tes appareils à Assist (**Paramètres > Assistants vocaux > Exposer**). Dis « allume le salon » pour tester.
+13. Pour la famille : crée un compte Home Assistant **non administrateur** pour chaque proche. Le proche ouvre Talkaz dans Home Assistant sur son téléphone, télécharge l'application, puis touche **Ouvrir dans Talkaz**. Il devient membre, sans QR.
 
 Le guide complet, le dépannage et la liste des options sont dans [`talkaz/DOCS.md`](talkaz/DOCS.md). Home Assistant l'affiche dans l'onglet **Documentation** du module.
 
