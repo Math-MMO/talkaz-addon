@@ -11,11 +11,11 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const sha = t => createHash('sha256').update(t).digest('hex');
 
 export class SessionStore {
-  constructor({file, now = Date.now, log = () => {}} = {}) {
+  constructor({file, now = Date.now, log = () => {}, io = {}} = {}) {   // io: file reads and stats, replaceable by the tests
     if (!file) throw Error('SESSION_FILE requis');
     this.file = file; this.now = now; this.log = log;
     this.byHash = new Map(); this.mtime = 0; this.known = new Set(); // known: hashes seen in the file at the last read/write
-    this.writeChain = Promise.resolve(); this.watchTimer = null;
+    this.writeChain = Promise.resolve(); this.watchTimer = null; this.writing = 0; this.gen = 0; this.io = {stat, readFile, ...io};   // writing: persists queued or running
     this.#load(this.#readSync());
   }
   #readSync() {
@@ -32,13 +32,17 @@ export class SessionStore {
 
   /** Reload the file when another process (the CLI) changed it. */
   async refresh() {
+    if (this.writing) return false;   // our own write is in flight: the file is older than the memory, reloading would drop sessions not yet written
+    const gen = this.gen, stale = () => this.writing > 0 || gen !== this.gen;   // a write started (or even finished) since: what we read is old
     try {
-      const st = await stat(this.file);
-      if (st.mtimeMs === this.mtime) return false;
+      const st = await this.io.stat(this.file);
+      if (st.mtimeMs === this.mtime || stale()) return false;
+      const data = JSON.parse(await this.io.readFile(this.file, 'utf8'));
+      if (stale()) return false;   // try again at the next tick
       this.mtime = st.mtimeMs;
-      this.#load(JSON.parse(await readFile(this.file, 'utf8')));
+      this.#load(data);
       return true;
-    } catch (e) { if (e.code === 'ENOENT' && this.mtime) { this.mtime = 0; this.byHash.clear(); return true; } return false; }
+    } catch (e) { if (e.code === 'ENOENT' && this.mtime && !stale()) { this.mtime = 0; this.byHash.clear(); return true; } return false; }
   }
   startWatching(ms = 2000) {
     this.watchTimer = setInterval(() => { this.refresh(); }, ms); this.watchTimer.unref();
@@ -62,16 +66,18 @@ export class SessionStore {
   #persist() {
     const run = async () => {
       await this.#mergeFromDisk();
-      const data = JSON.stringify({version: 1, sessions: [...this.byHash.values()]}, null, 1);
+      const written = [...this.byHash.values()];   // `known` must be what this write contains: a session added during the write is not on disk yet
+      const data = JSON.stringify({version: 1, sessions: written}, null, 1);
       await mkdir(dirname(this.file), {recursive: true, mode: 0o700});
       const tmp = this.file + '.' + process.pid + '.tmp';
       await writeFile(tmp, data, {mode: 0o600});
       await chmod(tmp, 0o600);
       await rename(tmp, this.file);
-      this.mtime = (await stat(this.file)).mtimeMs;
-      this.known = new Set(this.byHash.keys());
+      this.known = new Set(written.map(x => x.hash));   // right after the rename: from here the file holds exactly these sessions
+      try { this.mtime = (await this.io.stat(this.file)).mtimeMs; } catch { /* the next refresh sees a changed file and reloads it: harmless */ }
     };
-    this.writeChain = this.writeChain.then(run).catch(() => this.log('Écriture des sessions impossible'));
+    this.writing++; this.gen++;
+    this.writeChain = this.writeChain.then(run).catch(() => { try { this.log('Écriture des sessions impossible'); } catch { /* a failing logger must not break the chain */ } }).finally(() => { this.writing--; });
     return this.writeChain;
   }
 

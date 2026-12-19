@@ -69,10 +69,10 @@ Pour signaler une faille, lis [`SECURITY.md`](SECURITY.md). N'ouvre pas de ticke
 | `repository.yaml` | description du dépôt pour Home Assistant |
 | `talkaz/` | le module : `config.yaml`, `Dockerfile`, `DOCS.md`, `CHANGELOG.md`, icônes |
 | `talkaz/app/` | le code du serveur (copié depuis le dépôt de développement de TOLTEK) |
-| `talkaz/apk.sha256` | somme SHA-256 de l'application Android publiée dans la Release |
+| `talkaz/apk.sha256`, `talkaz/apk.json` | somme SHA-256, versionName et versionCode de l'application Android publiée dans la Release |
 | `scripts/audit.sh` | audit avant publication (secrets, adresses privées, données de maison) |
 | `scripts/export-from-private.sh` | copie le code depuis le dépôt de développement, puis lance l'audit |
-| `scripts/pin-apk.sh` | contrôle l'APK à publier et écrit `talkaz/apk.sha256` |
+| `scripts/pin-apk.sh` | contrôle l'APK à publier et écrit `talkaz/apk.sha256` et `talkaz/apk.json` |
 | `.github/workflows/build.yaml` | construit et publie l'image aarch64 et amd64 sur GHCR |
 
 L'image est publiée sous `ghcr.io/math-mmo/talkaz-aarch64` et `ghcr.io/math-mmo/talkaz-amd64`.
@@ -85,6 +85,6 @@ Le code du serveur vient du dépôt privé de TOLTEK. Ne le modifie pas ici : mo
 Publier une version :
 1. Exporte le code, puis lance `scripts/audit.sh`.
 2. Construis l'APK release signé (la clé de signature reste sur le Mac, jamais dans ce dépôt).
-3. Lance `scripts/pin-apk.sh <apk>`. Le script écrit `talkaz/apk.sha256`.
-4. Commite et pousse.
-5. Crée la Release `vX.Y.Z` avec l'APK nommé `talkaz-X.Y.Z.apk` en pièce jointe. La publication lance le workflow, qui construit et publie l'image.
+3. Lance `scripts/pin-apk.sh <apk>`. Le script lit la version de l'APK (indépendante de celle du module), contrôle le certificat, refuse un `versionCode` plus ancien, puis écrit `talkaz/apk.sha256` et `talkaz/apk.json`.
+4. Mets la version du module à jour dans `talkaz/config.yaml` si elle change. Commite et pousse.
+5. Crée la Release `vX.Y.Z` (version du module) avec l'APK nommé `talkaz.apk` en pièce jointe. La publication lance le workflow, qui construit et publie l'image.

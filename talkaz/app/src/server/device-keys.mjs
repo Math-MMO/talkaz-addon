@@ -8,7 +8,8 @@ import {readFileSync, writeFileSync, renameSync, mkdirSync, chmodSync, statSync,
 import {dirname} from 'node:path';
 
 const B64 = /^[A-Za-z0-9+/_-]{1,256}={0,2}$/;
-export const PENDING_TTL_MS = 10 * 60000, MAX_PENDING = 3;
+// A pending key lives 24 hours (an administrator may be away) and signs nothing. A session holds ONE pending key: a new request replaces it.
+export const PENDING_TTL_MS = 24 * 3600000, MAX_PENDING = 1;
 const LOCK_STALE_MS = 5000, LOCK_TRIES = 600, LOCK_WAIT_MS = 10;
 
 /** base64 SPKI DER -> {key, spki} for an EC P-256 public key, or null for anything else. */
@@ -46,7 +47,7 @@ export class DeviceKeyStore {
     for (const k of JSON.parse(readFileSync(this.file, 'utf8')).keys ?? []) {
       const p = parsePublicKey(k?.publicKey);
       if (p && typeof k.keyId === 'string' && typeof k.sessionId === 'string' && ['pending', 'active'].includes(k.status))   // an old entry without status is dropped: it was never attested
-        next.set(k.keyId, {keyId: k.keyId, sessionId: k.sessionId, publicKey: p.spki, label: String(k.label ?? '').slice(0, 60), status: k.status, ip: k.ip, level: k.level, createdAt: Number(k.createdAt) || 0, approvedAt: k.approvedAt, key: p.key});
+        next.set(k.keyId, {keyId: k.keyId, sessionId: k.sessionId, publicKey: p.spki, label: String(k.label ?? '').slice(0, 60), status: k.status, ip: k.ip, level: k.level, createdAt: Number(k.createdAt) || 0, approvedAt: k.approvedAt, ...(k.replaced === true ? {replaced: true} : {}), key: p.key});
     }
     return next;
   }
@@ -85,7 +86,7 @@ export class DeviceKeyStore {
     try {
       let had = true; try { statSync(this.file); } catch { had = false; }
       if (had) this.#sync(false, true);
-      for (const [id, k] of this.keys) if (this.#expired(k)) this.keys.delete(id);   // a pending key lives 10 minutes
+      for (const [id, k] of this.keys) if (this.#expired(k)) this.keys.delete(id);   // a pending key lives 24 hours
       const r = fn();
       this.#write();
       return r;
@@ -109,34 +110,35 @@ export class DeviceKeyStore {
     const k = typeof keyId === 'string' ? this.#live().find(x => x.keyId === keyId) : null;
     return k && k.sessionId === sessionId && k.status === 'active' ? k.key : null;
   }
+  /** Pending keys (not expired), with their age: for the administrators. Without the verification code. */
+  pending() { return this.#live().filter(k => k.status === 'pending').map(({key, publicKey, ...k}) => k); }
   labelOf(keyId) { return this.keys.get(keyId)?.label; }
   infoOf(keyId) { const k = this.keys.get(keyId); return k && this.#view(k); }
 
-  /** Adds an attested key as `pending` and revokes every other key of the session. Throws code 'pending-limit' beyond 3 pending keys. */
+  /** Adds an attested key as `pending` and revokes every other key of the session (a new request replaces the pending key, with a new code). The limit of pending keys is per session (MAX_PENDING): a member never blocks the others. */
   addPending(sessionId, {spki, label, ip, level}) {
     const p = parsePublicKey(spki);
     if (!p) throw Error('invalid key');
     return this.#mutate(() => {
-      const revoked = [];
-      for (const [id, k] of this.keys) if (k.sessionId === sessionId) { this.keys.delete(id); revoked.push(id); }
-      if ([...this.keys.values()].filter(k => k.status === 'pending').length >= MAX_PENDING) throw Object.assign(Error('pending limit'), {code: 'pending-limit'});
+      const revoked = []; let replaced = false;
+      for (const [id, k] of this.keys) if (k.sessionId === sessionId) { this.keys.delete(id); revoked.push(id); if (k.status === 'pending') replaced = true; }   // `replaced`: the request renews a pending one (the admin checks with the person)
       const keyId = randomBytes(9).toString('base64url');
       const clean = typeof label === 'string' ? label.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 60) : '';
-      this.keys.set(keyId, {keyId, sessionId, publicKey: p.spki, label: clean || 'Téléphone', status: 'pending', ip: typeof ip === 'string' ? ip.slice(0, 45) : undefined, level, createdAt: this.now(), key: p.key});
+      this.keys.set(keyId, {keyId, sessionId, publicKey: p.spki, label: clean || 'Téléphone', status: 'pending', ip: typeof ip === 'string' ? ip.slice(0, 45) : undefined, level, createdAt: this.now(), ...(replaced ? {replaced: true} : {}), key: p.key});
       return {keyId, revoked, code: verificationCode(p.spki)};
     });
   }
   /**
-   * Owner approval. Needs the exact verification code, and exactly one pending key: with several, revoke the others first.
+   * Owner approval. Needs the exact verification code. Without `allowSeveral` (CLI: no code is compared there) exactly one pending key must wait: with several, revoke the others first. The signed approval of the app names one key, its code and its session: `allowSeveral: true`, `sessionId`.
    * Returns {key} or {error: 'unknown' | 'not-pending' | 'code' | 'several-pending'}.
    */
-  approve(keyId, code) {
+  approve(keyId, code, {allowSeveral = false, sessionId} = {}) {
     let result;
     this.#mutate(() => {
       const k = this.keys.get(keyId);
-      if (!k) { result = {error: 'unknown'}; return; }
+      if (!k || (sessionId !== undefined && k.sessionId !== sessionId)) { result = {error: 'unknown'}; return; }   // sessionId: the signed approval names its target phone
       if (k.status !== 'pending') { result = {error: 'not-pending'}; return; }
-      if ([...this.keys.values()].filter(x => x.status === 'pending').length > 1) { result = {error: 'several-pending'}; return; }
+      if (!allowSeveral && [...this.keys.values()].filter(x => x.status === 'pending').length > 1) { result = {error: 'several-pending'}; return; }   // alarm rule kept: with several keys waiting, the owner removes the unknown ones first
       if (typeof code !== 'string' || code !== verificationCode(k.publicKey)) { result = {error: 'code'}; return; }
       k.status = 'active'; k.approvedAt = this.now();
       result = {key: this.#view(k)};
@@ -146,7 +148,7 @@ export class DeviceKeyStore {
   /** Returns true when the key existed. */
   revoke(keyId) { return this.#mutate(() => this.keys.delete(keyId)); }
   removeSession(sessionId) { this.#mutate(() => { for (const [id, k] of this.keys) if (k.sessionId === sessionId) this.keys.delete(id); }); }
-  /** Drops the keys whose session is gone (revoked by the CLI, expired) and the pending keys older than 10 minutes. `live` = Set of session ids. */
+  /** Drops the keys whose session is gone (revoked by the CLI, expired) and the pending keys older than 24 hours. `live` = Set of session ids. */
   /** Pending keys of a gone session go at once. Approved keys stay (an owner decision, removed by revoke-key or all:true) unless they are 30 days old and orphaned. */
   prune(live, {all = false} = {}) {
     this.#mutate(() => {

@@ -1,4 +1,4 @@
-const APP_VERSION='1.0.2'; // aligned with src/version.js by test/version.test.mjs
+const APP_VERSION='1.2.2'; // aligned with src/version.js by test/version.test.mjs
 const $=id=>document.getElementById(id);
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const voiceAvailable=Boolean(SR);

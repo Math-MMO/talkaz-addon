@@ -11,6 +11,9 @@ import {randomBytes, createHash, timingSafeEqual} from 'node:crypto';
 import {readFileSync, writeFileSync, mkdirSync, renameSync, chmodSync, statSync} from 'node:fs';
 import {dirname} from 'node:path';
 
+// A Home Assistant user id: 32 hexadecimal characters in practice. Anything else is refused.
+export const HA_USER_RE = /^[A-Za-z0-9_-]{1,64}$/;
+export const MAX_HA_DEVICES_PER_USER = 3;
 export const COMMISSION_TTL_MS = 30 * 60000, INVITE_TTL_MS = 10 * 60000, MAX_LIVE_INVITES = 10, ORPHAN_MS = 30 * 86400000;
 export const ROLES = ['admin', 'member'];
 export const TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;   // 16 bytes in base64url
@@ -38,9 +41,9 @@ export class AccountStore {
     if (sig === this.sig) return;
     try {
       const raw = JSON.parse(readFileSync(this.file, 'utf8'));
-      const devices = (raw.devices ?? []).filter(d => typeof d?.sessionId === 'string' && ROLES.includes(d.role)).map(d => ({sessionId: d.sessionId, role: d.role, installer: d.installer === true, name: cleanName(d.name), via: String(d.via ?? '').slice(0, 20), createdAt: Number(d.createdAt) || 0, ...(d.autoApprove === true ? {autoApprove: true} : {})}));
+      const devices = (raw.devices ?? []).filter(d => typeof d?.sessionId === 'string' && ROLES.includes(d.role)).map(d => ({sessionId: d.sessionId, role: d.role, installer: d.installer === true, name: cleanName(d.name), via: String(d.via ?? '').slice(0, 20), createdAt: Number(d.createdAt) || 0, ...(d.autoApprove === true ? {autoApprove: true} : {}), ...(HA_USER_RE.test(d.haUser) ? {haUser: d.haUser, haName: cleanName(d.haName)} : {})}));
       const tokens = (raw.tokens ?? []).filter(t => /^[0-9a-f]{64}$/.test(t?.hash) && ['commission', 'invite'].includes(t.kind) && ROLES.includes(t.role) && Number.isFinite(t.expiresAt))
-        .map(t => ({id: String(t.id).slice(0, 12), hash: t.hash, kind: t.kind, role: t.role, installer: t.installer === true, name: cleanName(t.name), by: String(t.by ?? '').slice(0, 40), createdAt: Number(t.createdAt) || 0, expiresAt: t.expiresAt}));
+        .map(t => ({id: String(t.id).slice(0, 12), hash: t.hash, kind: t.kind, role: t.role, installer: t.installer === true, name: cleanName(t.name), by: String(t.by ?? '').slice(0, 40), createdAt: Number(t.createdAt) || 0, expiresAt: t.expiresAt, ...(HA_USER_RE.test(t.haUser) ? {haUser: t.haUser, haName: cleanName(t.haName)} : {})}));
       this.data = {devices, tokens}; this.sig = sig; this.unreadable = null;
     } catch (e) { this.unreadable = e instanceof SyntaxError || e instanceof TypeError ? 'parse' : 'io'; this.log('Fichier des comptes illisible'); }
   }
@@ -64,11 +67,11 @@ export class AccountStore {
   /** {role, installer, name, via, createdAt}, or null for a phone without account (legacy member). */
   device(sessionId) { this.#read(); const d = this.data.devices.find(x => x.sessionId === sessionId); return d ? {...d} : null; }
   devices() { this.#read(); return this.data.devices.map(d => ({...d})); }
-  setDevice(sessionId, {role, installer = false, name = '', via = '', autoApprove = false}) {
+  setDevice(sessionId, {role, installer = false, name = '', via = '', autoApprove = false, haUser = '', haName = ''}) {
     if (!ROLES.includes(role)) throw Error('rôle inconnu');
     return this.#mutate(d => {
       d.devices = d.devices.filter(x => x.sessionId !== sessionId);
-      d.devices.push({sessionId, role, installer: installer === true, name: cleanName(name), via: String(via).slice(0, 20), createdAt: this.now(), ...(autoApprove ? {autoApprove: true} : {})});
+      d.devices.push({sessionId, role, installer: installer === true, name: cleanName(name), via: String(via).slice(0, 20), createdAt: this.now(), ...(autoApprove ? {autoApprove: true} : {}), ...(HA_USER_RE.test(haUser) ? {haUser, haName: cleanName(haName)} : {})});
     });
   }
   /** Owner command: a paired phone (with or without account) becomes admin. The installer flag is kept as it was. */
@@ -89,14 +92,15 @@ export class AccountStore {
    * @param {object} o {kind: 'commission'|'invite', role, installer, name, by}
    * @returns {{token: string, id: string, expiresAt: number}} the raw token, to show once. Throws code 'token-limit' beyond 10 live invitations.
    */
-  createToken({kind, role, installer = false, name = '', by = ''}) {
+  createToken({kind, role, installer = false, name = '', by = '', haUser = '', haName = ''}) {
     if (!['commission', 'invite'].includes(kind) || !ROLES.includes(role)) throw Error('jeton invalide');
     return this.#mutate(d => {
       if (kind === 'commission') d.tokens = d.tokens.filter(x => x.kind !== 'commission');   // one commissioning code at a time
-      else if (d.tokens.filter(x => x.kind === 'invite').length >= MAX_LIVE_INVITES) throw Object.assign(Error('trop d’invitations en attente'), {code: 'token-limit'});
+      else if (HA_USER_RE.test(haUser)) d.tokens = d.tokens.filter(x => x.haUser !== haUser);   // a new request of the same Home Assistant user cancels the invitation not used yet
+      else if (d.tokens.filter(x => x.kind === 'invite' && !x.haUser).length >= MAX_LIVE_INVITES) throw Object.assign(Error('trop d’invitations en attente'), {code: 'token-limit'});
       const token = randomBytes(16).toString('base64url'), id = randomBytes(6).toString('base64url'), createdAt = this.now();
       const expiresAt = createdAt + (kind === 'commission' ? COMMISSION_TTL_MS : INVITE_TTL_MS);
-      d.tokens.push({id, hash: sha(token).toString('hex'), kind, role, installer: installer === true, name: cleanName(name), by: String(by).slice(0, 40), createdAt, expiresAt});
+      d.tokens.push({id, hash: sha(token).toString('hex'), kind, role, installer: installer === true, name: cleanName(name), by: String(by).slice(0, 40), createdAt, expiresAt, ...(HA_USER_RE.test(haUser) ? {haUser, haName: cleanName(haName)} : {})});
       return {token, id, expiresAt};
     });
   }
@@ -112,7 +116,7 @@ export class AccountStore {
       d.tokens.forEach((t, i) => { if (timingSafeEqual(Buffer.from(t.hash, 'hex'), h)) hit = i; });
       if (hit < 0) return {ok: false};
       const [entry] = d.tokens.splice(hit, 1);
-      return {ok: true, entry: {kind: entry.kind, role: entry.role, installer: entry.installer, name: entry.name, by: entry.by}};
+      return {ok: true, entry: {kind: entry.kind, role: entry.role, installer: entry.installer, name: entry.name, by: entry.by, ...(entry.haUser ? {haUser: entry.haUser, haName: entry.haName} : {})}};
     });
   }
   /** Live tokens without any secret: for the status of the ingress page. */

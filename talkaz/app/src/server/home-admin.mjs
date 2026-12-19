@@ -8,7 +8,7 @@
 //   3. the server checks session, ACTIVE key of that session, signature, delay, one use (POST /api/admin/confirm), then runs the action
 //      it stored at step 1. The phone cannot change the action after signing, the challenge does not carry it.
 import {createOneShot, verifySignature} from './alarm-guard.mjs';
-import {ROLES, INVITE_TTL_MS, COMMISSION_TTL_MS} from './accounts.mjs';
+import {ROLES, INVITE_TTL_MS, COMMISSION_TTL_MS, HA_USER_RE, MAX_HA_DEVICES_PER_USER} from './accounts.mjs';
 import {qrSvg} from './qr.mjs';
 
 export const ADMIN_CHALLENGE_TTL_MS = 30000;
@@ -22,7 +22,7 @@ const clean = s => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replac
  * @param {object} o {config, homeId, homeName, sessions, keys, accounts, audit (alarm journal), adminAudit (administration journal),
  *   now, tlsInfo, addresses, onRevoked(sessionId)}
  */
-export function createHomeAdmin({config, homeId, homeName, sessions, keys, accounts, audit, adminAudit, now = Date.now, tlsInfo, addresses, onRevoked = () => {}}) {
+export function createHomeAdmin({config, homeId, homeName, sessions, keys, accounts, audit, adminAudit, now = Date.now, tlsInfo, addresses, onRevoked = () => {}, onKeysChanged = () => {}}) {
   const challenges = createOneShot({now, ttlMs: ADMIN_CHALLENGE_TTL_MS, perSession: 5, total: 100});
   const live = () => new Set(sessions.list().map(s => s.id));
   /** Sessions whose key is approved. Only those can sign: an admin without an active key is not able to administer. */
@@ -57,6 +57,39 @@ export function createHomeAdmin({config, homeId, homeName, sessions, keys, accou
     }
   }
 
+  // ---- a Home Assistant user invites his own phone (page of the family member) ----
+  // The owner decided: automatic, no approval by an administrator. The role is ALWAYS member (never admin, never installer): it is fixed here,
+  // whatever the headers or the body said. The invitation has the format, the life (10 minutes), the single use and the hash of every invitation.
+  const haRequests = [];   // times of the last creations, for the limit of the whole house
+  const HA_PER_HOUR = 10, HA_PER_USER_HOUR = 3, haUserRequests = new Map();   // per Home Assistant user: one account cannot use up the whole limit of the house
+  /** @param {{haUser: string, haName?: string, tag?: string, ip?: string}} o  haUser: X-Remote-User-Id, required (not optional, whatever INGRESS_REQUIRE_USER says) */
+  async function inviteFromHa({haUser, haName = '', ip} = {}) {
+    if (typeof haUser !== 'string' || !HA_USER_RE.test(haUser)) return fail(403, 'no-identity', 'Home Assistant n’a pas donné votre identité. Ouvrez la page depuis Home Assistant.');
+    const t0 = now();
+    while (haRequests.length && t0 - haRequests[0] > 3600000) haRequests.shift();
+    if (haRequests.length >= HA_PER_HOUR) { j({event: 'invite', stage: 'execute', result: 'refused', reason: 'house-limit', ip}); return fail(429, 'house-limit', 'Trop d’invitations cette heure. Réessayez plus tard.'); }
+    const alive = live(), mine = accounts.devices().filter(d => d.haUser === haUser && alive.has(d.sessionId)).length;
+    const userTimes = haUserRequests.get(haUser) ?? [];
+    while (userTimes.length && t0 - userTimes[0] > 3600000) userTimes.shift();
+    if (mine >= MAX_HA_DEVICES_PER_USER) { j({event: 'invite', stage: 'execute', result: 'refused', reason: 'user-limit', ip}); return fail(409, 'user-limit', 'Trois téléphones sont déjà liés à votre compte. Demandez à un administrateur d’en retirer un.'); }
+    if (userTimes.length >= HA_PER_USER_HOUR) { j({event: 'invite', stage: 'execute', result: 'refused', reason: 'user-rate', ip}); return fail(429, 'user-rate', 'Trop de demandes pour votre compte cette heure. Réessayez plus tard.'); }
+    // The slot is taken BEFORE the first await: parallel requests cannot all pass the check. Given back if the creation fails.
+    haRequests.push(t0); userTimes.push(t0); haUserRequests.set(haUser, userTimes);
+    const release = () => { const a = haRequests.indexOf(t0); if (a >= 0) haRequests.splice(a, 1); const b = userTimes.lastIndexOf(t0); if (b >= 0) userTimes.splice(b, 1); if (!userTimes.length) haUserRequests.delete(haUser); };
+    let t;
+    const name = clean(haName).slice(0, 40);
+    try { t = accounts.createToken({kind: 'invite', role: 'member', installer: false, name: name || 'Proche', by: 'ha:' + haUser.slice(0, 8), haUser, haName: name}); } catch { release(); return fail(500, 'error', 'Invitation impossible.'); }
+    try {
+      const l = await joinLink(t.token);
+      j({event: 'invite', stage: 'execute', result: 'ok', reason: 'ha', role: 'member', label: name, via: 'ha:' + haUser.slice(0, 8), ip});
+      return out(200, {link: l.link, expiresAt: new Date(t.expiresAt).toISOString(), expiresInMs: INVITE_TTL_MS});
+    } catch (e) {
+      release();
+      try { accounts.revokeToken(t.id); } catch { /* it expires in 10 minutes anyway */ }
+      return e.code === 'no-tls' ? fail(409, 'no-tls', 'Certificat du module introuvable.') : fail(500, 'error', 'Invitation impossible.');
+    }
+  }
+
   // ---- joining with a token (public route, rate-limited by the caller) ----
   async function join({token, label, ip, maxSessions}) {
     const refuse = (status, reason, error) => { j({event: 'join', stage: 'token', result: 'refused', reason, ip}); return fail(status, reason, error); };
@@ -66,7 +99,7 @@ export function createHomeAdmin({config, homeId, homeName, sessions, keys, accou
     if (!used.ok) return refuse(401, 'token-invalid', 'Jeton invalide, utilisé ou expiré.');
     const e = used.entry;
     const {token: sessionToken, session} = await sessions.create(typeof label === 'string' && clean(label) ? clean(label) : (e.name || 'Téléphone'));
-    accounts.setDevice(session.id, {role: e.role, installer: e.installer, name: e.name, via: e.kind, autoApprove: e.kind === 'commission'});
+    accounts.setDevice(session.id, {role: e.role, installer: e.installer, name: e.name, via: e.kind, autoApprove: e.kind === 'commission', haUser: e.haUser, haName: e.haName});
     j({event: 'join', stage: 'token', result: 'ok', reason: e.kind, session: session.id, role: e.role, via: e.by, ip, label: e.name || session.label});
     return out(200, {id: session.id, label: session.label, role: e.role, installer: e.installer, homeId, name: homeName, expiresAt: new Date(session.expiresAt).toISOString()}, {sessionToken, session});
   }
@@ -74,7 +107,8 @@ export function createHomeAdmin({config, homeId, homeName, sessions, keys, accou
   // ---- who am I ----
   function me(auth) {
     const sid = auth.session?.id ?? null, acc = sid ? roleOf(sid) : null;
-    return out(200, {sessionId: sid, role: acc?.role ?? 'member', installer: acc?.installer === true, legacy: !acc, homeId, name: homeName, key: sid ? {status: keys.sessionStatus(sid)} : null});
+    return out(200, {sessionId: sid, role: acc?.role ?? 'member', installer: acc?.installer === true, legacy: !acc, homeId, name: homeName, key: sid ? {status: keys.sessionStatus(sid)} : null,
+      pendingApprovals: acc?.role === 'admin' ? keys.pending().filter(k => k.sessionId !== sid).length : 0});   // not the key of the asking admin: he does not approve himself   // the app shows a banner to an administrator
   }
 
   // ---- reading (admin session) ----
@@ -85,9 +119,9 @@ export function createHomeAdmin({config, homeId, homeName, sessions, keys, accou
     for (const k of keys.list()) kById.set(k.sessionId, k);
     return sessions.list().map(s => {
       const a = roleOf(s.id), k = kById.get(s.id);
-      return {id: s.id, label: s.label, name: a?.name ?? '', role: a?.role ?? 'member', installer: a?.installer === true, legacy: !a, current: s.id === auth.session?.id,
+      return {id: s.id, label: s.label, name: a?.name ?? '', role: a?.role ?? 'member', installer: a?.installer === true, legacy: !a, viaHa: a?.haUser ? {name: a.haName || ''} : null, current: s.id === auth.session?.id,
         createdAt: new Date(s.createdAt).toISOString(), lastSeenAt: new Date(s.lastSeenAt).toISOString(),
-        key: k ? {keyId: k.keyId, status: k.status, level: k.level ?? null, label: k.label, ip: k.ip ?? null, createdAt: new Date(k.createdAt).toISOString(), ...(withCode && k.status === 'pending' ? {code: k.code} : {})} : null};
+        key: k ? {keyId: k.keyId, status: k.status, level: k.level ?? null, label: k.label, ip: k.ip ?? null, createdAt: new Date(k.createdAt).toISOString(), ...(k.replaced ? {replaced: true} : {}), ...(withCode && k.status === 'pending' ? {code: k.code} : {})} : null};
     });
   }
   function devices(auth) {
@@ -117,7 +151,7 @@ export function createHomeAdmin({config, homeId, homeName, sessions, keys, accou
       case 'invite': {
         if (!ROLES.includes(p?.role)) return {error: fail(400, 'bad-request', 'Rôle invalide (admin ou member).')};
         const name = clean(p.name).slice(0, 40);
-        if (accounts.tokens().filter(t => t.kind === 'invite').length >= 10) return {error: fail(429, 'token-limit', 'Trop d’invitations en attente. Attends 10 minutes.')};
+        if (accounts.tokens().filter(t => t.kind === 'invite' && !t.haUser).length >= 10) return {error: fail(429, 'token-limit', 'Trop d’invitations en attente. Attends 10 minutes.')};
         return {params: {role: p.role, name}};
       }
       case 'approve-key': {
@@ -125,9 +159,8 @@ export function createHomeAdmin({config, homeId, homeName, sessions, keys, accou
         const list = keys.list(), k = list.find(x => x.keyId === p.keyId);
         if (!k) return {error: fail(404, 'unknown-key', 'Clé inconnue ou expirée.')};
         if (k.status !== 'pending') return {error: fail(409, 'not-pending', 'Cette clé est déjà active.')};
-        if (list.filter(x => x.status === 'pending').length > 1) return {error: fail(409, 'several-pending', 'Plusieurs clés attendent. Retire d’abord celles que tu ne connais pas.')};
         if (k.code !== p.code) return {error: fail(403, 'code', 'Code incorrect. Compare avec l’écran du nouveau téléphone.')};
-        return {params: {keyId: p.keyId, code: p.code}};
+        return {params: {keyId: p.keyId, code: p.code, sessionId: k.sessionId}};   // the target phone is fixed at step 1: a key replaced since then is not approved
       }
       case 'revoke-device': {
         if (typeof p?.sessionId !== 'string' || !ID.test(p.sessionId)) return {error: fail(400, 'bad-request', 'Appareil invalide.')};
@@ -173,7 +206,9 @@ export function createHomeAdmin({config, homeId, homeName, sessions, keys, accou
     if (!j({event: action, stage: 'confirm', result: 'accepted', session: actor, keyId, ip})) return out(403, {error: 'Confirmation refusée.'});   // no journal, no action
     const again = check(actor, action, params);   // the state may have changed in 30 s
     if (again.error) { j({event: action, stage: 'execute', result: 'refused', reason: again.error.body.reason, session: actor}); return again.error; }
-    return run(auth, action, params, ip);
+    const done = await run(auth, action, params, ip);
+    try { onKeysChanged(); } catch { /* the notifications never block an action */ }
+    return done;
   }
 
   async function run(auth, action, p, ip) {
@@ -189,7 +224,7 @@ export function createHomeAdmin({config, homeId, homeName, sessions, keys, accou
         } catch (e) { try { accounts.revokeToken(t.id); } catch { /* the token expires in 10 minutes anyway */ } return e.code === 'no-tls' ? fail(409, 'no-tls', 'Certificat du module introuvable : redémarre le module.') : fail(500, 'error', 'Invitation impossible.'); }
       }
       case 'approve-key': {
-        const r = keys.approve(p.keyId, p.code);
+        const r = keys.approve(p.keyId, p.code, {allowSeveral: true, sessionId: p.sessionId});
         if (r.error) { j({event: action, stage: 'execute', result: 'refused', reason: r.error, session: actor, keyId: p.keyId}); return fail(r.error === 'code' ? 403 : r.error === 'unknown' ? 404 : 409, r.error === 'unknown' ? 'unknown-key' : r.error, 'Approbation refusée.'); }
         j({event: action, stage: 'execute', result: 'ok', session: actor, target: r.key.sessionId, keyId: p.keyId, label: r.key.label, ip});
         j({event: 'key', stage: 'approve', result: 'ok', reason: 'admin', session: r.key.sessionId, keyId: p.keyId, label: r.key.label, ip}, audit);   // the alarm journal keeps the life of the keys
@@ -220,5 +255,5 @@ export function createHomeAdmin({config, homeId, homeName, sessions, keys, accou
     return run({session: null}, 'revoke-device', {sessionId: targetId}, ip);
   }
 
-  return {joinLink, commission, join, me, devices, devicesView, isAdmin, request, confirm, revokeFromIngress, roleOf, live, lastAdmin, get pendingChallenges() { return challenges.size; }};
+  return {joinLink, commission, inviteFromHa, join, me, devices, devicesView, isAdmin, request, confirm, revokeFromIngress, roleOf, live, lastAdmin, get pendingChallenges() { return challenges.size; }};
 }

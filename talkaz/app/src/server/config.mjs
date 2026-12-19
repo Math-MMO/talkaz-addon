@@ -59,6 +59,8 @@ export function loadConfig(env = process.env) {
   if (mode === 'ha' && (!ha.haUrl || !ha.haToken)) throw Error('HA_URL / HA_TOKEN requis (ou SUPERVISOR_TOKEN, fourni par l’option homeassistant_api du module)');
   const apk = (env.APK_CERT_SHA256 ?? '').replace(/:/g, '').toLowerCase();
   if (apk && !/^[0-9a-f]{64}$/.test(apk)) throw Error('APK_CERT_SHA256 invalide (64 caractères hexadécimaux)');
+  const notifyServices = String(env.NOTIFY_SERVICES ?? '').split(/[,\s]+/).filter(Boolean);
+  for (const n of notifyServices) if (!/^notify\.[a-z0-9_]{1,64}$/.test(n)) throw Error('NOTIFY_SERVICES invalide (notify.nom attendu, séparés par des virgules)');
   if (env.NOTIFY_SERVICE && !/^notify\.[a-z0-9_]{1,64}$/.test(env.NOTIFY_SERVICE)) throw Error('NOTIFY_SERVICE invalide (notify.nom attendu)');
   const sessionFile = env.SESSION_FILE || join(home, 'sessions.json');
   return {
@@ -92,6 +94,7 @@ export function loadConfig(env = process.env) {
     deviceSyncDebounceMs: intIn(env, 'DEVICE_SYNC_DEBOUNCE_MS', 2000, 0, 60000),
     deviceSyncRetryMs: intIn(env, 'DEVICE_SYNC_RETRY_MS', 600000, 1000, 86400000),
     loxone: loxoneConfig(env, mode),
+    notifyServices: [...new Set(notifyServices)].slice(0, 10),   // phones of the administrators (Companion app): told when a key waits for approval
     notifyService: /^notify\.[a-z0-9_]{1,64}$/.test(env.NOTIFY_SERVICE ?? '') ? env.NOTIFY_SERVICE : null,   // optional: HA notify service told about each phone key
     homeName: cleanHomeName(env.HOME_NAME),
     homeFile: env.HOME_FILE || join(dirname(sessionFile), 'home.json'),

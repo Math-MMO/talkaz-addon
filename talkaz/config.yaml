@@ -1,5 +1,5 @@
 name: Talkaz
-version: "1.0.2"
+version: "1.2.2"
 slug: talkaz
 description: Assistant vocal local pour l'habitat (Home Assistant, observation Loxone).
 url: https://github.com/Math-MMO/talkaz-addon
@@ -20,7 +20,7 @@ ingress: true
 ingress_port: 8099
 panel_icon: mdi:microphone
 panel_title: Talkaz
-panel_admin: true
+panel_admin: false   # every Home Assistant user may open the panel; ingress.mjs shows the installer page to system-admin only, the download to the others
 ports:
   8443/tcp: 8443
 ports_description:
@@ -39,6 +39,7 @@ options:
   loxone_visu_password: ""
   loxone_public_key_sha256: ""
   notify_service: ""
+  notify_services: ""
   # Empreinte du certificat de signature de l'application TOLTEK. C'est un certificat public, pas un secret.
   apk_cert_sha256: "fa2f350269b7739e6f5e92ed7f80df249dbbe92344530aaa365b077c05cac57b"
   apk_url: ""
@@ -64,6 +65,7 @@ schema:
   loxone_visu_password: password?
   loxone_public_key_sha256: str?
   notify_service: str?
+  notify_services: str?
   apk_cert_sha256: str?
   apk_url: str?
   tls_cert: str?

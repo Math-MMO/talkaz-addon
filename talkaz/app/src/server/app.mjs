@@ -93,14 +93,55 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
   const keys = new DeviceKeyStore({file: config.deviceKeyFile ?? join(dataDir, 'device-keys.json'), now, log, onApprove: k => {   // approved from the CLI: the server sees it here
     audit.append({event: 'key', stage: 'approve', result: 'ok', session: k.sessionId, keyId: k.keyId, label: k.label});
     notifyOwner('Clé du téléphone « ' + k.label + ' » approuvée.');
+    setImmediate(() => sweepNotifications());
   }});
+  // ---- a key waits for approval: the administrators are told (HA bell + Companion phones). Never blocks a command, never holds the code. ----
+  // One notification per key. The sweep also dismisses them: approved, refused, replaced or expired keys leave `keys.pending()`.
+  const APP_CLICK = 'app://immo.toltek.habitatvoice';
+  const notified = new Map();   // keyId -> {tries, bell, phones: Set, done, busy}
+  const MAX_NOTIFY_TRIES = 3;
+  const clean1 = s => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+  let accountsRef = null;   // set below, once the accounts exist
+  const pendingNotifId = keyId => 'talkaz_pending_' + keyId;
+  const failNote = (what, e) => log('Notification de clé : ' + what + ' impossible (' + (e?.code || e?.name || 'erreur') + ')');
+  /** One try. A channel that worked is not used again; a failed one is tried again at the next sweep, 3 tries in all. */
+  async function announceKey(k, st) {
+    st.busy = true; st.tries++;
+    try {
+      const acc = accountsRef?.device(k.sessionId), sess = sessions.list().find(s => s.id === k.sessionId);
+      const who = clean1(acc?.name || sess?.label || 'Un téléphone'), model = clean1(k.label), name = who === model ? who : who + ' (' + model + ')';
+      // no code here: it is shown on the requesting phone and in the Devices list only
+      const text = k.replaced ? name + ' a renouvelé sa demande d’empreinte. Vérifiez avec la personne avant d’approuver.' : name + ' demande à activer son empreinte. Ouvrez Talkaz, Appareils, et comparez le code.';
+      const id = pendingNotifId(k.keyId);
+      let ok = true;
+      if (typeof connector.persistent === 'function' && !st.bell) { try { await connector.persistent('create', id, {title: 'Talkaz : empreinte à approuver', message: text}); st.bell = true; } catch (e) { ok = false; failNote('cloche', e); } }
+      for (const svc of config.notifyServices ?? []) if (!st.phones.has(svc)) { try { await connector.notify(svc, text, {clickAction: APP_CLICK, tag: id}); st.phones.add(svc); } catch (e) { ok = false; failNote(svc, e); } }
+      st.done = ok;
+    } finally { st.busy = false; }
+  }
+  async function retractKey(keyId) {
+    const id = pendingNotifId(keyId);
+    if (typeof connector.persistent === 'function') { try { await connector.persistent('dismiss', id); } catch (e) { failNote('retrait de la cloche', e); } }
+    for (const svc of config.notifyServices ?? []) { try { await connector.notify(svc, 'clear_notification', {tag: id}); } catch (e) { failNote('retrait ' + svc, e); } }
+  }
+  function sweepNotifications() {
+    let pend; try { pend = keys.pending(); } catch { return; }
+    const ids = new Set(pend.map(k => k.keyId));
+    for (const k of pend) {
+      let st = notified.get(k.keyId);
+      if (!st) notified.set(k.keyId, st = {tries: 0, bell: false, phones: new Set(), done: false, busy: false});
+      if (!st.done && !st.busy && st.tries < MAX_NOTIFY_TRIES) void announceKey(k, st).catch(() => {});
+    }
+    for (const id of [...notified.keys()]) if (!ids.has(id)) { notified.delete(id); void retractKey(id).catch(() => {}); }
+  }
+  try { for (const k of keys.pending()) notified.set(k.keyId, {tries: 0, bell: true, phones: new Set(), done: true, busy: false}); } catch { /* none */ }   // keys already waiting at start: not announced again
   // ---- accounts per device, invitations, installer page (1.0.0) ----
   const adminAudit = createAlarmAudit({file: config.adminAuditFile ?? join(dataDir, 'admin-audit.jsonl'), eventsFile: config.adminEventsFile ?? join(dataDir, 'admin-events.jsonl'), now, log});   // never holds a token or a code
   const homeId = loadHomeId(config.homeFile ?? join(dataDir, 'home.json')), homeName = config.homeName ?? 'Ma maison';
-  const accounts = new AccountStore({file: config.accountsFile ?? join(dataDir, 'accounts.json'), now, log});
+  const accounts = new AccountStore({file: config.accountsFile ?? join(dataDir, 'accounts.json'), now, log}); accountsRef = accounts;
   const tlsInfo = createTlsInfo(config.tlsCertFile);
   const addresses = createAddressProvider({manual: config.hostAddresses ?? '', supervisor: config.supervisor ?? null, fetchImpl, now});
-  const homeAdmin = createHomeAdmin({config: {...config, publicPort: config.publicPort ?? 8443}, homeId, homeName, sessions, keys, accounts, audit, adminAudit, now, tlsInfo, addresses, onRevoked: id => lastDevice.delete(id)});
+  const homeAdmin = createHomeAdmin({config: {...config, publicPort: config.publicPort ?? 8443}, homeId, homeName, sessions, keys, accounts, audit, adminAudit, now, tlsInfo, addresses, onRevoked: id => lastDevice.delete(id), onKeysChanged: () => sweepNotifications()});
   const nonces = createNonces({now});
   const challenges = createChallenges({now});
   const verifyAttestation = createAttestationVerifier({roots: attestationRoots, packageName: config.attestPackage, apkCertSha256: config.apkCertSha256, now});   // roots: Google's, unless a test injects its own
@@ -118,7 +159,10 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
   let grammar = null;   // {body, sha}, rebuilt on demand after each device-list swap
   const grammarOf = () => grammar ??= (body => ({body, sha: createHash('sha256').update(body).digest('hex')}))(buildGrammarJson(devices));
   const maxSessions = config.maxSessions ?? 20;
-  const PAIRING_MS = 5 * 60000;   // a key can be registered only in the first minutes of a session
+  const PAIRING_MS = 5 * 60000;   // a session that already has an ACTIVE key can register another only in its first minutes (no silent replacement)
+  // A session without an active key may ask for a (new) key at any time: the pending one is replaced. 3 requests per hour and session.
+  const pairingOpen = session => keys.sessionStatus(session.id) !== 'active' || now() - session.createdAt <= PAIRING_MS;
+  const keyAddRate = createRateLimit({max: 3, windowMs: 3600000, now});
   const whoOf = (req, auth) => ({session: auth.session?.id, via: auth.via, ip: clientIp(req)});
   const ALARM_CONFIRM_MS = 30000;   // the alarm may take its delay before the state changes
   let pruneTimer = null;
@@ -508,7 +552,7 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
     // ---- phone key: attested by the hardware, then approved by the owner (CLI) or by an admin. Pending keys sign nothing. ----
     if (method === 'POST' && path === '/api/device-key/challenge') {
       if (!auth.session) return send(res, 403, {error: 'Session requise'});
-      if (now() - auth.session.createdAt > PAIRING_MS) return send(res, 403, {error: 'Appairage trop tardif : reconnecte l’application.'});
+      if (!pairingOpen(auth.session)) return send(res, 403, {error: 'Appairage trop tardif : reconnecte l’application.'});
       if (!pairRate(auth.session.id)) return send(res, 429, {error: 'Trop de demandes.'}, {'Retry-After': '60'});
       return send(res, 200, nonces.issue(auth.session.id));
     }
@@ -517,9 +561,9 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
       const who = whoOf(req, auth);
       if (!pairRate(auth.session.id)) return send(res, 429, {error: 'Trop de demandes.'}, {'Retry-After': '60'});
       const data = await readBody(req);
-      const TEXTS = {'apk-cert-missing': 'Appairage impossible : l’empreinte du certificat de l’APK (APK_CERT_SHA256) n’est pas configurée sur le serveur.', 'status-unavailable': 'Appairage impossible : la liste de statut des clés Android de Google est indisponible. Réessaie plus tard.', 'pending-limit': 'Trop de clés en attente d’approbation. Réessaie dans 10 minutes.'};
+      const TEXTS = {'key-rate': 'Trop de demandes d’empreinte pour ce téléphone. Réessaie dans une heure.', 'apk-cert-missing': 'Appairage impossible : l’empreinte du certificat de l’APK (APK_CERT_SHA256) n’est pas configurée sur le serveur.', 'status-unavailable': 'Appairage impossible : la liste de statut des clés Android de Google est indisponible. Réessaie plus tard.', 'pending-limit': 'Trop de clés en attente d’approbation. Réessaie dans 10 minutes.'};
       const refuse = (reason, status = 403) => { audit.append({event: 'key', stage: 'register', result: 'refused', reason, ...who}); return send(res, status, {error: TEXTS[reason] ?? 'Attestation refusée.', reason}); };
-      if (now() - auth.session.createdAt > PAIRING_MS) return refuse('too-late');
+      if (!pairingOpen(auth.session)) return refuse('too-late');
       const label = typeof data?.label === 'string' ? data.label : undefined;
       if (apkMissing()) return refuse('apk-cert-missing');   // the signing certificate of the APK must be set to pair a phone
       if (!await statusList.ensureUsable()) return refuse('status-unavailable');
@@ -527,9 +571,8 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
       if (!r.ok) return refuse(r.reason);
       const st = statusList.check(r.serials);
       if (!st.ok) return refuse(st.reason);
-      let added;
-      try { added = keys.addPending(auth.session.id, {spki: r.publicKey, label, ip: who.ip, level: r.level}); }
-      catch (e) { if (e.code === 'pending-limit') return refuse('pending-limit', 429); throw e; }
+      if (!keyAddRate(auth.session.id)) return refuse('key-rate', 429);
+      const added = keys.addPending(auth.session.id, {spki: r.publicKey, label, ip: who.ip, level: r.level});
       for (const old of added.revoked) audit.append({event: 'key', stage: 'revoke', result: 'ok', reason: 'replaced', keyId: old, ...who});
       audit.append({event: 'key', stage: 'register', result: 'pending', keyId: added.keyId, label: keys.labelOf(added.keyId), ...who});
       // The first phone of a house (commissioned with the one-shot code shown by the installer page) gets its key approved at once: no admin exists
@@ -543,7 +586,8 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
           return send(res, 200, {keyId: added.keyId, status: 'active'});
         }
       }
-      notifyOwner('Nouvelle clé de téléphone : code ' + added.code + ', IP ' + who.ip + '.');
+      notifyOwner('Nouvelle clé de téléphone (clé ' + added.keyId + '), IP ' + who.ip + '. Comparez le code dans Talkaz, Appareils.');
+      sweepNotifications();
       return send(res, 200, {keyId: added.keyId, status: 'pending'});
     }
     const ks = method === 'GET' && path.match(/^\/api\/device-key\/([A-Za-z0-9_-]{1,40})$/);
@@ -652,7 +696,7 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
   return {
     server, ingressServer, assist, sessions, connector, traces, loxone, sync, model, apk, accounts, homeAdmin, homeId, adminAudit,
     /** Context of the owner commands run inside the server (add-on stdin). */
-    adminContext: () => ({sessions, keys, pin, audit, accounts, adminAudit, resetLoginLimit: () => loginRate.reset(), now}),
+    adminContext: () => ({sessions, keys, pin, audit, accounts, adminAudit, resetLoginLimit: () => loginRate.reset(), now, onKeysChanged: () => sweepNotifications()}),
     get devices() { return devices; },
     async listen() {
       sync?.start();   // before the connector: the first snapshot triggers the first synchronisation
@@ -660,7 +704,7 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
       sessions.startWatching();
       // A session revoked by the CLI or expired takes its keys with it.
       const prune = () => { try { const live = new Set(sessions.list().map(s => s.id)); for (const [o, v] of lastDevice) if (now() - v.at > LAST_MS || (o.length > 8 && !live.has(o))) lastDevice.delete(o); } catch { /* next minute */ } try { const ids = new Set(sessions.list().map(s => s.id)); keys.prune(ids); accounts.prune(ids); } catch { /* retried next minute */ } };
-      prune(); pruneTimer = setInterval(prune, 60000); pruneTimer.unref();
+      prune(); pruneTimer = setInterval(() => { prune(); sweepNotifications(); }, 60000); pruneTimer.unref();
       loxone.start();   // background: never delays startup or commands
       if (config.mode === 'ha' && hasAlarm()) statusList.start();   // outgoing request, once a day, never on a command
       if (apkMissing()) log('Alarme : APK_CERT_SHA256 absente. Aucun téléphone ne peut être appairé tant qu\'elle n\'est pas renseignée (option apk_cert_sha256 du module).');

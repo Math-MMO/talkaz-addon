@@ -258,9 +258,14 @@ export function create(options) {
       return {value: foldState(ref, s.state), unit: s.attributes?.unit_of_measurement ?? null, at: Date.now(), source: 'rest'};
     },
     /** Optional message to the owner through a HA notify service ("notify.mobile_app_x"). Never part of a command. */
-    async notify(service, message) {
+    async notify(service, message, data) {
       if (typeof service !== 'string' || !/^notify\.[a-z0-9_]{1,64}$/.test(service)) throw new ConnectorError('Service de notification invalide');
-      await rest('/api/services/notify/' + service.slice(7), {title: 'Habitat Voice', message: String(message).slice(0, 200)});
+      await rest('/api/services/notify/' + service.slice(7), {title: 'Talkaz', message: String(message).slice(0, 200), ...(data && typeof data === 'object' ? {data} : {})});
+    },
+    /** Persistent notification of the HA interface (bell). id: [A-Za-z0-9_-]{1,80}. action: 'create' | 'dismiss'. */
+    async persistent(action, id, {title = 'Talkaz', message = ''} = {}) {
+      if (!['create', 'dismiss'].includes(action) || !/^[A-Za-z0-9_-]{1,80}$/.test(String(id))) throw new ConnectorError('Notification invalide');
+      await rest('/api/services/persistent_notification/' + action, action === 'create' ? {notification_id: id, title, message: String(message).slice(0, 300)} : {notification_id: id});
     },
     async execute(ref, action, value) {
       const domain = ref.slice(0, ref.indexOf('.')), svc = serviceFor(domain, action, value);

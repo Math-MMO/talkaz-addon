@@ -1,5 +1,27 @@
 # Talkaz
 
+## 1.2.2
+- Correction : une session créée pendant l'écriture du fichier des sessions pouvait être supprimée à tort (le téléphone recevait alors « Clé d'accès requise »).
+
+## 1.2.1
+- Application 1.1.1 : elle cherche une mise à jour à chaque ouverture, et affiche sa version en bas des Réglages.
+
+## 1.2.0
+- Activer l'empreinte d'un téléphone est plus simple : la demande reste valable 24 heures, et le téléphone peut la renouveler depuis ses réglages.
+- Les administrateurs sont prévenus de chaque demande : dans Home Assistant, et sur leur téléphone (option « notify_services »).
+- Avant d'approuver, Talkaz demande de vérifier que le code est le même sur les deux téléphones.
+
+## 1.1.1
+- Application 1.0.3 : après un changement d'accès, chaque écran de l'application relit l'accès en cours (les écrans d'administration ne disparaissent plus).
+
+## 1.1.0
+- Un proche télécharge l'application depuis Home Assistant, avec un compte simple (non administrateur). Il faut Home Assistant Core et Supervisor 2026.11.0 ou plus récent.
+- La page Talkaz s'ouvre à tous les utilisateurs de Home Assistant (`panel_admin: false`). Un non-administrateur voit seulement « Télécharger l'application » et « Ouvrir dans Talkaz ».
+- « Ouvrir dans Talkaz » : le proche rejoint la maison depuis son téléphone, sans QR et sans validation. Rôle membre, lien de 10 minutes, un seul usage.
+- Limites : 3 téléphones par utilisateur Home Assistant, 10 invitations par heure pour la maison.
+- La liste Appareils indique « via Home Assistant : nom ».
+- La page d'installation reste réservée au groupe `system-admin`, contrôlé par le module. Sans l'en-tête de groupe, personne n'est administrateur.
+
 ## 1.0.2
 - Application 1.0.2 : identique pour toutes les maisons, sans adresse ni certificat intégrés.
 - Premier lancement : « Scanner le QR » ou « Coller l'invitation » seulement.

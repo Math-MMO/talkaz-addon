@@ -3,6 +3,39 @@
 // of ingress.mjs. Charter TOLTEK (toltekdesign): Obsidian / Graphite / Ivory, Jade as the only accent, Jura (titles), Work Sans (text),
 // Geist Mono (data). Fonts are served by the module (OFL), nothing is downloaded from another site. Style "Calme", "vous" form.
 
+// Shared by the administrator page and the page of a family member: the two buttons that carry the link of an invitation or of a commissioning.
+// The link has a secret token. It goes to the href of the button and to the clipboard on request, and nowhere else (never the text of the page).
+// Only a link of the Talkaz scheme becomes a button. The clipboard API needs a secure context (https): Home Assistant is often served over plain
+// http on the home network, so the copy falls back to execCommand.
+const LINK_JS = `
+  function linkButtons(boxId) {
+    var link = '', timer = null;
+    function copyText(t) {
+      if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+      return new Promise(function (resolve, reject) {
+        var ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.className = 'offscreen'; document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy') ? resolve() : reject(new Error('copie')); } catch (e) { reject(e); } finally { document.body.removeChild(ta); }
+      });
+    }
+    $('copy-link').addEventListener('click', function () {
+      var b = $('copy-link'); clearFail();
+      if (!link) return;
+      copyText(link).then(function () {
+        b.textContent = 'Lien copié'; clearTimeout(timer); timer = setTimeout(function () { b.textContent = 'Copier le lien'; }, 3000);
+      }, function () { fail(new Error('Copie impossible. Touchez « Ouvrir dans Talkaz ».')); });
+    });
+    return {
+      show: function (l) {
+        link = typeof l === 'string' && l.indexOf('talkaz://join?') === 0 ? l : '';
+        if (link) $('open-app').setAttribute('href', link); else $('open-app').removeAttribute('href');
+        $(boxId).hidden = !link;
+        return link !== '';
+      },
+      hide: function () { link = ''; $('open-app').removeAttribute('href'); $(boxId).hidden = true; }
+    };
+  }
+`;
+
 export const html = `<!doctype html>
 <html lang="fr">
 <head>
@@ -89,6 +122,81 @@ export const html = `<!doctype html>
 </html>
 `;
 
+// The page of a family member (a Home Assistant user who is not an administrator): the download of the application and its version, nothing else.
+// Served instead of `html` and `js` when the Supervisor does not say that the user is in the group system-admin (ingress.mjs).
+export const viewerHtml = `<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Talkaz</title>
+<link rel="stylesheet" href="ui.css">
+</head>
+<body>
+<main>
+  <header>
+    <svg class="logo" viewBox="30 55 140 105" aria-hidden="true" focusable="false"><polygon points="30.5,60 84,60 84,134 71.7,120 71.7,80"/><polygon points="92.6,60 107.4,60 107.4,140 100,156 92.6,140"/><polygon points="115.5,60 169.5,60 128.3,80 128.3,120 115.5,134"/></svg>
+    <div>
+      <h1>Talkaz</h1>
+      <p id="version" class="data"></p>
+    </div>
+  </header>
+  <p id="error" class="error" role="alert" hidden></p>
+  <section>
+    <h2>Application Android</h2>
+    <p>Installez l’application Talkaz sur votre téléphone pour commander la maison à la voix.</p>
+    <p class="actions"><a id="apk-download" class="btn" href="download/talkaz.apk" download="talkaz.apk" hidden>Télécharger l’application</a></p>
+    <p id="app-version" class="data"></p>
+  </section>
+  <section>
+    <h2>Rejoindre la maison</h2>
+    <p>Quand l’application est installée, touchez le bouton. Talkaz s’ouvre et vous rejoignez la maison, sans code à scanner.</p>
+    <p class="actions"><button id="join-home" type="button">Ouvrir dans Talkaz</button></p>
+    <p id="join-actions" class="actions" hidden>
+      <a id="open-app" class="btn" rel="noopener noreferrer">Ouvrir dans Talkaz</a>
+      <button id="copy-link" type="button" class="quiet">Copier le lien</button>
+    </p>
+    <p id="join-help" class="note" hidden>Le lien vaut 10 minutes et ne sert qu’une fois. Si rien ne s’ouvre, touchez « Copier le lien », ouvrez Talkaz et choisissez « Coller l’invitation ».</p>
+    <p class="note">Les réglages de la maison sont réservés aux administrateurs de Home Assistant.</p>
+  </section>
+</main>
+<script src="ui.js"></script>
+</body>
+</html>
+`;
+
+export const viewerJs = `'use strict';
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function fail(e) { var el = $('error'); el.textContent = e && e.message ? e.message : 'Erreur'; el.hidden = false; }
+  function clearFail() { $('error').hidden = true; }
+  ${LINK_JS}
+  var box = linkButtons('join-actions');
+  // The invitation is made on demand (one tap), never when the page opens: it is limited and it expires.
+  $('join-home').addEventListener('click', function () {
+    clearFail(); $('join-home').disabled = true;
+    fetch('api/invite-me', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Talkaz-Ingress': '1'}, body: '{}', cache: 'no-store'})
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Erreur'); return j; }); })
+      .then(function (j) {
+        $('join-home').disabled = false;
+        if (!box.show(j.link)) throw new Error('Invitation invalide.');
+        $('join-home').hidden = true; $('join-help').hidden = false;
+        window.location.href = j.link;   // right after the tap: the phone opens Talkaz. The button above does the same if it did not.
+      })
+      .catch(function (e) { $('join-home').disabled = false; fail(e); });
+  });
+  fetch('api/app-info', {cache: 'no-store'})
+    .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Erreur'); return j; }); })
+    .then(function (s) {
+      $('version').textContent = 'Talkaz ' + s.version;
+      $('apk-download').hidden = !s.app;
+      $('app-version').textContent = s.app ? 'Version proposée : ' + s.app.versionName + ' (' + Math.round(s.app.size / 1048576 * 10) / 10 + ' Mo)' : 'L’application n’est pas disponible dans ce module pour le moment.';
+    })
+    .catch(function (e) { $('error').textContent = e && e.message ? e.message : 'Erreur'; $('error').hidden = false; });
+})();
+`;
+
 export const css = `@font-face { font-family: 'Jura'; font-weight: 300; font-style: normal; font-display: swap; src: url(fonts/jura-300.woff2) format('woff2'); }
 @font-face { font-family: 'Jura'; font-weight: 500; font-style: normal; font-display: swap; src: url(fonts/jura-500.woff2) format('woff2'); }
 @font-face { font-family: 'Work Sans'; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/worksans-400.woff2) format('woff2'); }
@@ -153,10 +261,12 @@ export const js = `'use strict';
   function fail(e) { var el = $('error'); el.textContent = e && e.message ? e.message : 'Erreur'; el.hidden = false; }
   function clearFail() { $('error').hidden = true; }
   function text(id, v) { $(id).textContent = v; }
+  ${LINK_JS}
   function conn(c, onWord, offWord) { return c && c.connected ? onWord : (c && c.enabled === false ? 'Non configuré' : offWord); }
 
-  var admins = 0, qrAdmins = null, commissionLink = '';   // the link carries a secret token: it lives here and in the href of the button, never in the text of the page
-  function hideCommission() { $('qr').hidden = true; $('commission-actions').hidden = true; $('open-app').removeAttribute('href'); commissionLink = ''; $('commission-help').hidden = true; text('expires', ''); qrAdmins = null; }
+  var admins = 0, qrAdmins = null;
+  var linkBox = linkButtons('commission-actions');   // the link carries a secret token: it lives in the href of the button, never in the text of the page
+  function hideCommission() { $('qr').hidden = true; linkBox.hide(); $('commission-help').hidden = true; text('expires', ''); qrAdmins = null; }
   function renderState(s) {
     admins = s.admins;
     if (qrAdmins !== null && s.admins !== qrAdmins) hideCommission();   // a phone joined: the code is spent
@@ -188,7 +298,7 @@ export const js = `'use strict';
     list.forEach(function (d) {
       var li = document.createElement('li'), left = document.createElement('span');
       left.textContent = (d.name || d.label);
-      [d.role === 'admin' ? 'administrateur' : (d.legacy ? 'ancienne clé' : 'membre'), d.installer ? 'installateur' : null, d.key ? (d.key.status === 'active' ? 'empreinte' : 'empreinte en attente') : null].forEach(function (t) {
+      [d.role === 'admin' ? 'administrateur' : (d.legacy ? 'ancienne clé' : 'membre'), d.installer ? 'installateur' : null, d.viaHa ? 'via Home Assistant : ' + (d.viaHa.name || 'utilisateur') : null, d.key ? (d.key.status === 'active' ? 'empreinte' : 'empreinte en attente') : null].forEach(function (t) {
         if (!t) return; var s = document.createElement('span'); s.className = 'tag'; s.textContent = t; left.appendChild(s);
       });
       var b = document.createElement('button'); b.type = 'button'; b.className = 'quiet'; b.textContent = 'Retirer';
@@ -251,28 +361,10 @@ export const js = `'use strict';
     qrAdmins = admins;
     $('qr').innerHTML = c.svg; $('qr').hidden = false;
     // Only a link of the Talkaz scheme becomes a button. The same link as the QR code: "Open in Talkaz" on the phone that shows this page.
-    commissionLink = typeof c.link === 'string' && c.link.indexOf('talkaz://join?') === 0 ? c.link : '';
-    if (commissionLink) $('open-app').setAttribute('href', commissionLink); else $('open-app').removeAttribute('href');
-    $('commission-actions').hidden = !commissionLink;
+    linkBox.show(c.link);
     text('expires', 'Valable jusqu’à ' + new Date(c.expiresAt).toLocaleTimeString('fr-FR', {hour: '2-digit', minute: '2-digit'}) + '. Un seul téléphone peut l’utiliser.');
     text('commission-help', 'Sur le téléphone qui affiche cette page, touchez « Ouvrir dans Talkaz ». Si rien ne s’ouvre, touchez « Copier le lien », ouvrez Talkaz et choisissez « Coller l’invitation ». Sur un autre téléphone, scannez le code.'); $('commission-help').hidden = false;
   }
-  // The clipboard API needs a secure context (https): Home Assistant is often served over plain http on the home network. Fall back to execCommand.
-  function copyText(t) {
-    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
-    return new Promise(function (resolve, reject) {
-      var ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.className = 'offscreen'; document.body.appendChild(ta); ta.select();
-      try { document.execCommand('copy') ? resolve() : reject(new Error('copie')); } catch (e) { reject(e); } finally { document.body.removeChild(ta); }
-    });
-  }
-  var copyTimer = null;
-  $('copy-link').addEventListener('click', function () {
-    var b = $('copy-link'); clearFail();
-    if (!commissionLink) return;
-    copyText(commissionLink).then(function () {
-      b.textContent = 'Lien copié'; clearTimeout(copyTimer); copyTimer = setTimeout(function () { b.textContent = 'Copier le lien'; }, 3000);
-    }, function () { fail(new Error('Copie impossible. Scannez le code avec un autre téléphone.')); });
-  });
   function commission() { clearFail(); return api('api/commission', {method: 'POST'}).then(showCommission, fail); }
 
   function load() {

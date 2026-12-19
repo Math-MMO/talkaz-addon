@@ -16,7 +16,7 @@ export MODE="$(get mode)" HA_URL="$(get ha_url)" HA_TOKEN="$(get ha_token)"
 # Shared key: legacy (1.0). legacy_app_key first, then the old option name app_key (house installed before 1.0). Empty is valid.
 APP_KEY="$(get legacy_app_key)"; [ -n "$APP_KEY" ] || APP_KEY="$(get app_key)"; export APP_KEY
 export LOXONE_URL="$(get loxone_url)" LOXONE_USER="$(get loxone_user)" LOXONE_PASSWORD="$(get loxone_password)" LOXONE_VISU_PASSWORD="$(get loxone_visu_password)" LOXONE_PUBLIC_KEY_SHA256="$(get loxone_public_key_sha256)"
-export NOTIFY_SERVICE="$(get notify_service)" APK_CERT_SHA256="$(get apk_cert_sha256)" APK_URL="$(get apk_url)"
+export NOTIFY_SERVICE="$(get notify_service)" NOTIFY_SERVICES="$(get notify_services)" APK_CERT_SHA256="$(get apk_cert_sha256)" APK_URL="$(get apk_url)"
 # AI: off while no key is given (all three values are needed).
 export AI_BASE_URL="$(get ai_base_url)" AI_MODEL="$(get ai_model)" AI_API_KEY="$(get ai_api_key)" AI_REASONING_EFFORT="$(get ai_reasoning_effort)"
 export HOME_NAME="$(get home_name)" HOST_ADDRESSES="$(get host_addresses)"

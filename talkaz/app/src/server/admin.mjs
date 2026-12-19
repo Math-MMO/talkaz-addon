@@ -1,11 +1,11 @@
 // Owner commands, shared by the CLI (scripts/sessions.mjs) and the add-on stdin channel (server.mjs, ADMIN_STDIN=1).
 // One parser, one executor. Output lines never hold a secret: ids and labels only.
 import {createInterface} from 'node:readline';
-import {DeviceKeyStore} from './device-keys.mjs';
+import {DeviceKeyStore, PENDING_TTL_MS} from './device-keys.mjs';
 
 export const MAX_LINE = 200;
 export const COMMANDS = {
-  'list': [], 'revoke': ['id'], 'revoke-all': [], 'list-keys': [], 'approve-key': ['id', 'code'], 'revoke-key': ['id'],
+  'list': [], 'revoke': ['id'], 'revoke-all': [], 'list-keys': [], 'pending-keys': [], 'approve-key': ['id', 'code'], 'revoke-key': ['id'],
   'reset-loxone-key': [], 'reset-login-limit': [], 'promote': ['id']
 };
 const ID = /^[A-Za-z0-9_-]{1,40}$/, CODE = /^[A-Za-z0-9]{1,16}$/, SAFE = /^[A-Za-z0-9_ .-]+$/;
@@ -63,10 +63,16 @@ export async function runAdmin(p, ctx) {
       if (!rows.length) return out(true, 'Aucune clé de téléphone.');
       return out(true, ...rows.map(k => `${k.keyId}  ${k.status === 'active' ? 'active ' : 'attente'}  IP ${clean(k.ip ?? '?')}  ${k.level ?? '?'}  ${age(now(), k.createdAt)}  ${clean(k.label)}  session ${k.sessionId}`));
     }
+    case 'pending-keys': {
+      // The keys that wait for approval, with their age. No verification code: it is shown on the phone and in the Devices list only.
+      const rows = keys.pending();
+      if (!rows.length) return out(true, 'Aucune clé en attente.');
+      return out(true, ...rows.map(k => `${k.keyId}  attente depuis ${age(now(), k.createdAt)}  expire dans ${age(k.createdAt + PENDING_TTL_MS, now())}  ${clean(k.label)}  session ${k.sessionId}`));
+    }
     case 'approve-key': {
       const r = keys.approve(id, code);
       const msg = {unknown: 'Clé inconnue ou expirée : ' + id, 'not-pending': 'Cette clé est déjà active : ' + id, code: 'Code de vérification incorrect. Compare avec le code affiché par le téléphone.',
-        'several-pending': 'Plusieurs clés attendent. Révoque d’abord les autres (revoke-key <keyId>), puis approuve celle du téléphone.'}[r.error];
+        'several-pending': 'Plusieurs clés en attente : approuvez depuis l’app Talkaz (Appareils), ou retirez les autres avec revoke-key.'}[r.error];
       if (msg) { audit.append({event: 'key', stage: 'approve', result: 'refused', reason: r.error, keyId: id}); return out(false, msg); }
       if (new DeviceKeyStore({file: keyFile}).list().find(k => k.keyId === id)?.status !== 'active') return out(false, 'Approbation non enregistrée : réessaie.');
       audit.append({event: 'key', stage: 'approve', result: 'ok', reason: via, keyId: id, label: r.key.label, session: r.key.sessionId, ip: r.key.ip});
@@ -109,6 +115,7 @@ export function attachAdminChannel(stream, ctx, log) {
       if (p.ignored) return;
       log('[admin] > ' + (p.cmd ? [p.cmd, ...p.args].join(' ').replace(/^(approve-key \S+) \S+$/, '$1 ******') : 'refusée'));
       try { for (const l of (await runAdmin(p, {...ctx, via: 'stdin'})).lines) log('[admin] ' + l); } catch (e) { log('[admin] Erreur : ' + (e?.message ?? e)); }
+      try { ctx.onKeysChanged?.(); } catch { /* optional */ }
     });
   });
   return () => rl.close();

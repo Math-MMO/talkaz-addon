@@ -37,8 +37,8 @@ RUN mkdir -p /app/model \
  && echo "${VOSK_MODEL_SHA256}  /app/model/${VOSK_MODEL_NAME}.zip" | sha256sum -c -
 
 # Signed release APK + talkaz-apk.json. The pinned checksum (apk.sha256) is the only trust anchor: a wrong file stops the build.
-# versionCode follows the rule of the Android project: MAJOR*10000 + MINOR*100 + PATCH.
-COPY apk.sha256 config.yaml /tmp/build/
+# The APK version is independent of the module version: versionName and versionCode come from apk.json (written by scripts/pin-apk.sh).
+COPY apk.sha256 apk.json config.yaml /tmp/build/
 RUN set -eu; \
     VERSION="${BUILD_VERSION#v}"; \
     echo "${VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "BUILD_VERSION invalide : '${BUILD_VERSION}'" >&2; exit 1; }; \
@@ -46,15 +46,15 @@ RUN set -eu; \
     [ "${VERSION}" = "${CONF_VERSION}" ] || { echo "BUILD_VERSION ${VERSION} différente de config.yaml ${CONF_VERSION}" >&2; exit 1; }; \
     CERT="$(sed -n 's/^  apk_cert_sha256: "\([0-9a-f]\{64\}\)".*/\1/p' /tmp/build/config.yaml)"; \
     [ -n "${CERT}" ] || { echo "apk_cert_sha256 introuvable dans config.yaml" >&2; exit 1; }; \
-    URL="${APK_URL:-https://github.com/${APK_REPO}/releases/download/v${VERSION}/talkaz-${VERSION}.apk}"; \
+    PIN="$(cut -d' ' -f1 /tmp/build/apk.sha256)"; \
+    [ "$(jq -r '.sha256' /tmp/build/apk.json)" = "${PIN}" ] || { echo "apk.json et apk.sha256 ne disent pas la même somme" >&2; exit 1; }; \
+    URL="${APK_URL:-https://github.com/${APK_REPO}/releases/download/v${VERSION}/talkaz.apk}"; \
     mkdir -p /app/apk /tmp/apk; \
-    curl -fsSL --retry 3 --retry-delay 5 -o "/tmp/apk/talkaz-${VERSION}.apk" "${URL}"; \
+    curl -fsSL --retry 3 --retry-delay 5 -o /tmp/apk/talkaz.apk "${URL}"; \
     ( cd /tmp/apk && sha256sum -c /tmp/build/apk.sha256 ); \
-    mv "/tmp/apk/talkaz-${VERSION}.apk" /app/apk/talkaz.apk; \
-    MAJOR="${VERSION%%.*}"; REST="${VERSION#*.}"; MINOR="${REST%%.*}"; PATCH="${REST#*.}"; \
-    jq -n --argjson code "$((MAJOR * 10000 + MINOR * 100 + PATCH))" --arg name "${VERSION}" \
-          --arg sha "$(sha256sum /app/apk/talkaz.apk | cut -d' ' -f1)" --argjson size "$(wc -c < /app/apk/talkaz.apk)" --arg cert "${CERT}" \
-          '{versionCode:$code, versionName:$name, sha256:$sha, size:$size, certSha256:$cert}' > /app/apk/talkaz-apk.json; \
+    mv /tmp/apk/talkaz.apk /app/apk/talkaz.apk; \
+    jq --arg cert "${CERT}" --argjson size "$(wc -c < /app/apk/talkaz.apk)" \
+       '{versionCode:.versionCode, versionName:.versionName, sha256:.sha256, size:$size, certSha256:$cert}' /tmp/build/apk.json > /app/apk/talkaz-apk.json; \
     rm -rf /tmp/apk /tmp/build
 
 COPY Caddyfile /etc/caddy/Caddyfile

@@ -5,7 +5,7 @@
 // Every change (POST, DELETE) needs the header X-Talkaz-Ingress: a form of another site cannot send it, a script of another site
 // cannot send it without a CORS preflight that this server never accepts.
 import http from 'node:http';
-import {html, css, js} from './ingress-ui.mjs';
+import {html, css, js, viewerHtml, viewerJs} from './ingress-ui.mjs';
 import {FONTS} from './ingress-fonts.mjs';
 import {readAlarmHistory} from './alarm-history.mjs';
 import {serveFile} from './model.mjs';
@@ -13,23 +13,39 @@ import {isVoiceEntity} from './voice-allow.mjs';
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 const FILES = {'/': ['text/html; charset=utf-8', html], '/ui.css': ['text/css; charset=utf-8', css], '/ui.js': ['application/javascript; charset=utf-8', js]};
+// What a user who is not an administrator gets instead: the download of the application and its version.
+const VIEWER_FILES = {'/': ['text/html; charset=utf-8', viewerHtml], '/ui.css': FILES['/ui.css'], '/ui.js': ['application/javascript; charset=utf-8', viewerJs]};
 const stripV6 = a => String(a ?? '').replace(/^::ffff:/i, '');
 
 /** True when the peer is one of the allowed gateway addresses. */
 export const peerAllowed = (req, allowed) => allowed.includes(stripV6(req.socket.remoteAddress));
 
 /**
- * Who may use the page. The Supervisor already refuses non-administrators when `panel_admin` is set (current versions) and then adds
- * X-Remote-User-Id (and X-Remote-User-Groups). We ask for it too, so an older Supervisor that does not filter cannot open the page to anyone:
- * no user id, no page; with a groups header, `system-admin` must be in it. INGRESS_REQUIRE_USER=0 turns this off (Supervisor too old).
- * @returns {string|null} a short user tag for the journal, or null when refused
+ * Who is calling (lot "un proche télécharge l'application"). The module is declared with `panel_admin: false`, so Home Assistant lets every
+ * user open the panel and the Supervisor no longer keeps non-administrators out. This module does it, on the server:
+ *  - no X-Remote-User-Id: not a user known to Home Assistant -> refused (null). INGRESS_REQUIRE_USER=0 turns that off (the caller is then a viewer);
+ *  - administrator = the header X-Remote-User-Groups is present and lists `system-admin`. Nothing else makes an administrator: a missing
+ *    header (a Supervisor older than 2026.11, which sends no groups) gives a viewer, never an administrator.
+ * A viewer only sees the download of the application and its version.
+ * @returns {{tag: string, admin: boolean, groups: boolean}|null} tag: 8 characters of the user id, for the journal
  */
-export function ingressUser(req, requireUser = true) {
+export function ingressIdentity(req, requireUser = true) {
   const id = String(req.headers['x-remote-user-id'] ?? ''), groups = req.headers['x-remote-user-groups'];
-  if (!requireUser) return id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 8) || '-';
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return null;
-  if (groups !== undefined && !String(groups).split(',').map(x => x.trim()).includes('system-admin')) return null;
-  return id.slice(0, 8);
+  const valid = /^[A-Za-z0-9_-]{1,64}$/.test(id);
+  if (requireUser && !valid) return null;
+  const admin = valid && groups !== undefined && String(groups).split(',').map(x => x.trim()).includes('system-admin');
+  return {tag: valid ? id.slice(0, 8) : '-', admin, groups: groups !== undefined};
+}
+
+/**
+ * Display name that the Supervisor forwards (X-Remote-User-Display-Name, else the user name). Node reads header bytes as latin1: bytes of a UTF-8 name are
+ * decoded again. Control characters out, 40 characters at most. Empty when nothing usable.
+ */
+export function ingressDisplayName(req) {
+  const raw = String(req.headers['x-remote-user-display-name'] ?? req.headers['x-remote-user-name'] ?? '');
+  let s = raw;
+  try { const u = Buffer.from(raw, 'latin1').toString('utf8'); if (!u.includes('\uFFFD')) s = u; } catch { /* keep the raw text */ }
+  return s.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
 }
 
 /**
@@ -65,18 +81,37 @@ export function createIngressServer({allowed, admin, accounts, sessions, connect
     req.on('error', reject);
   });
 
+  let noGroupsWarned = false;
   const server = http.createServer(async (req, res) => {
     if (!peerAllowed(req, allowed)) { res.writeHead(403); return res.end(); }   // not the gateway: nothing is said
     try {
-      const user = ingressUser(req, requireUser);
-      if (user === null) return send(res, 403, {error: 'Page réservée aux administrateurs de Home Assistant.'});
-      const path = new URL(req.url, 'http://x').pathname, method = req.method, ip = 'ingress:' + user;
+      const who = ingressIdentity(req, requireUser);
+      if (who === null) return send(res, 403, {error: 'Page réservée aux utilisateurs de Home Assistant.'});
+      const path = new URL(req.url, 'http://x').pathname, method = req.method, ip = 'ingress:' + who.tag, isAdmin = who.admin;
       if (method === 'GET' && FONTS[path]) return sendFont(res, FONTS[path]);
-      if (method === 'GET' && FILES[path]) return send(res, 200, FILES[path][1], FILES[path][0]);
+      // The page and its script depend on who asks: an administrator gets the installer page, anybody else gets the download only.
+      const files = isAdmin ? FILES : VIEWER_FILES;
+      if (method === 'GET' && files[path]) return send(res, 200, files[path][1], files[path][0]);
+      // Open to every Home Assistant user (the APK is public): the version offered, and the file.
+      if (method === 'GET' && path === '/api/app-info') { const a = apk?.info(); return send(res, 200, {version, app: a ? {versionName: a.versionName, versionCode: a.versionCode, size: a.size} : null}); }
+      // A Home Assistant user, administrator or not, asks for the invitation of his own phone. ALWAYS a member: the groups header plays no part here.
+      // Without the user id of Home Assistant there is no invitation, whatever INGRESS_REQUIRE_USER says.
+      if (method === 'POST' && path === '/api/invite-me') {
+        if (req.headers['x-talkaz-ingress'] !== '1') return send(res, 403, {error: 'Requête refusée.'});
+        const haUser = String(req.headers['x-remote-user-id'] ?? '');
+        const r = await admin.inviteFromHa({haUser, haName: ingressDisplayName(req), ip});
+        return send(res, r.status, r.body);
+      }
       if (method === 'GET' && path === '/download/talkaz.apk') {
         const a = apk?.info();
         if (!a) return send(res, 404, {error: 'app_unavailable'});
         return serveFile(req, res, {file: a.file, size: a.size, sha: a.sha256, type: 'application/vnd.android.package-archive', headers: {'Content-Disposition': 'attachment; filename="talkaz.apk"'}});
+      }
+      // Everything below is for administrators only, and the answer for anybody else is 403 for every /api route, existing or not.
+      if (!isAdmin) {
+        if (!who.groups && !noGroupsWarned) { noGroupsWarned = true; log('Ingress : le Supervisor n’envoie pas X-Remote-User-Groups (Supervisor plus ancien que 2026.11 ?). Personne n’est reconnu administrateur : seul le téléchargement de l’application est proposé.'); }
+        if (path.startsWith('/api/') || method !== 'GET') { journal({event: 'ingress', stage: 'request', result: 'refused', reason: 'not-admin', ip}); return send(res, 403, {error: 'Réservé aux administrateurs de Home Assistant.'}); }
+        return send(res, 404, {error: 'Route inconnue'});
       }
       if (method === 'GET' && path === '/api/state') return send(res, 200, await state());
       if (method === 'GET' && path === '/api/alarm-history') return send(res, 200, {events: readAlarmHistory({files: alarmFiles, sessions})});

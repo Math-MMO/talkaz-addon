@@ -1,7 +1,7 @@
 name: Build
 
 # Construit l'image du module pour aarch64 et amd64, puis la publie sur GHCR.
-# Le déclencheur est la publication d'une Release (tag vX.Y.Z) : l'APK signé doit déjà être attaché à cette Release.
+# Le déclencheur est la publication d'une Release (tag vX.Y.Z, version du module) : l'APK signé, nommé talkaz.apk, doit déjà être attaché à cette Release.
 # La clé de signature de l'APK n'est jamais dans ce dépôt ni dans ce workflow.
 on:
   release:
