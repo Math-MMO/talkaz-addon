@@ -106,6 +106,7 @@ export function loadConfig(env = process.env) {
     publicPort: intIn(env, 'PUBLIC_PORT', 8443, 1, 65535),   // port of the proxy as the phones see it
     hostAddresses: parseAddressList(env.HOST_ADDRESSES).join(','),
     supervisor: env.SUPERVISOR_TOKEN ? {url: (env.SUPERVISOR_URL || 'http://supervisor').replace(/\/$/, ''), token: env.SUPERVISOR_TOKEN} : null,
+    panelMarkFile: env.INGRESS_PANEL_MARK || null,   // written by run.sh: "pending" only at the first start of a new installation (ingress-panel.mjs)
     ingress: ingressConfig(env),
     apkUrl: /^https:\/\/[^\s]{1,300}$/.test(env.APK_URL ?? '') ? env.APK_URL : '',
     apkCertSha256: apk,   // SHA-256 of the APK signing certificate; checked when set

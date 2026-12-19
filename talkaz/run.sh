@@ -8,6 +8,13 @@ get() { jq -r --arg k "$1" '.[$k] // ""' "$OPT"; }
 
 export HOME="$DATA"
 umask 077
+# Sidebar (1.2.4): the mark is written before any other file. A new /data (no devices.json, no .habitat-voice) is a new installation:
+# "pending", and server.mjs turns ingress_panel on once. A house that already started gets "done": a panel the owner removed stays removed.
+PANEL_MARK="$DATA/ingress-panel.mark"
+if [ ! -e "$PANEL_MARK" ]; then
+  if [ -e "$DATA/devices.json" ] || [ -e "$DATA/.habitat-voice" ]; then echo done > "$PANEL_MARK"; else echo pending > "$PANEL_MARK"; fi
+fi
+export INGRESS_PANEL_MARK="$PANEL_MARK"
 mkdir -p "$DATA/.habitat-voice" "$DATA/tls" "$DATA/caddy"
 
 # Home Assistant: the long-lived token (ha_token) wins when it is filled (existing house). Else the Supervisor proxy is used

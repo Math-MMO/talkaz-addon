@@ -25,7 +25,8 @@ Avant de commencer :
    - `host_addresses` : seulement si la page Talkaz dit « Adresse inconnue » (mets l'adresse IP fixe de la maison) ;
    - `loxone_url`, `loxone_user`, `loxone_password` : seulement si la maison a un Miniserver Loxone.
 6. Clique **Enregistrer**. Ouvre l'onglet **Informations**, puis clique **Démarrer**.
-7. Active **Démarrer au démarrage** et **Afficher dans la barre latérale**.
+7. Active **Démarrer au démarrage**. Talkaz s'ajoute seul à la barre latérale au premier démarrage.
+   S'il n'y est pas (installation faite avant la version 1.2.4), active **Afficher dans la barre latérale**.
 8. Clique **Talkaz** dans la barre latérale. La page montre l'état de la maison et un **QR de mise en service**.
 9. Installe l'application sur le téléphone : touche **Télécharger l'application** sur cette page, puis ouvre le fichier.
 10. Avec un seul téléphone : sur la page Talkaz, touche **Ouvrir dans Talkaz**. Talkaz s'ouvre et affiche la maison. Confirme.

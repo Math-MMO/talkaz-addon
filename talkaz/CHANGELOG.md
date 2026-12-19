@@ -1,5 +1,10 @@
 # Talkaz
 
+## 1.2.4
+- Talkaz s'ajoute à la barre latérale de Home Assistant au premier démarrage d'une nouvelle installation. Il le fait une seule fois.
+- Si vous retirez Talkaz de la barre latérale, il ne s'y remet pas.
+- Installation faite avec la version 1.2.3 ou plus ancienne : Talkaz ne s'ajoute pas seul. Ouvrez Paramètres > Applications > Talkaz, puis activez « Afficher dans la barre latérale ».
+
 ## 1.2.3
 - Une maison sans jeton Home Assistant personnel démarre avec l'accès donné par Home Assistant lui-même.
 

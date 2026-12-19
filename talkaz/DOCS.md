@@ -22,7 +22,7 @@ Avant de commencer :
    - `loxone_url`, `loxone_user`, `loxone_password` : seulement si la maison a un Miniserver Loxone.
    - Laisse vides `ha_token`, `tls_cert`, `tls_key` et `legacy_app_key`.
    - Laisse vides les options `ai_*` : l'assistant IA reste désactivé.
-4. Clique **Enregistrer**. Ouvre l'onglet **Informations** et clique **Démarrer**. Active **Démarrer au démarrage** et **Afficher dans la barre latérale**.
+4. Clique **Enregistrer**. Ouvre l'onglet **Informations** et clique **Démarrer**. Active **Démarrer au démarrage**. Au premier démarrage, Talkaz s'ajoute seul à la barre latérale. S'il n'y est pas, active **Afficher dans la barre latérale**.
 5. Lis l'onglet **Journal**. Le premier démarrage écrit « Certificat de la maison créé ».
 6. Ouvre **Talkaz** dans la barre latérale. La page montre le nom de la maison, ses adresses, l'état de Home Assistant et de Loxone, et un **QR de mise en service**.
 7. Sur le téléphone, ouvre l'application Talkaz, choisis **Ajouter une maison**, et scanne le QR. Le QR vaut 30 minutes et ne sert qu'une fois.

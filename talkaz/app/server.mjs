@@ -6,6 +6,7 @@ import {loadConfig} from './src/server/config.mjs';
 import {loadDevices, loadExcluded} from './src/core/devices.mjs';
 import {createApp} from './src/server/app.mjs';
 import {attachAdminChannel} from './src/server/admin.mjs';
+import {showPanelOnce} from './src/server/ingress-panel.mjs';
 import {VERSION} from './src/version.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -19,6 +20,9 @@ const devices = loadDevices(raw, {connector: config.mode === 'demo' ? 'demo' : '
 const app = createApp({config, devices, excluded: config.mode === 'demo' ? [] : loadExcluded(raw), log: m => console.error(m)});
 const port = await app.listen();
 console.log('Habitat Voice ' + VERSION + ' ' + config.mode + ' : http://' + config.host + ':' + port);
+
+// First start of a new installation: show Talkaz in the Home Assistant sidebar, once (ingress-panel.mjs). Off the path of a command.
+showPanelOnce({supervisor: config.supervisor, markFile: config.panelMarkFile, log: m => console.log(m)}).catch(() => {});
 
 // Owner commands through the add-on stdin (HA Supervisor). Off unless ADMIN_STDIN=1.
 if (process.env.ADMIN_STDIN === '1') attachAdminChannel(process.stdin, app.adminContext(), m => console.log(m));
