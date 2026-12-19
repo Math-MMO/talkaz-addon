@@ -1,5 +1,9 @@
 # Talkaz
 
+## 1.0.2
+- Application 1.0.2 : identique pour toutes les maisons, sans adresse ni certificat intégrés.
+- Premier lancement : « Scanner le QR » ou « Coller l'invitation » seulement.
+
 ## 1.0.1
 - Bouton « Ouvrir dans Talkaz » : la mise en service se fait depuis un seul téléphone.
 - Bouton « Copier le lien », en secours.
