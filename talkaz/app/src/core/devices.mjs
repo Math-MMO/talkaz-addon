@@ -109,7 +109,7 @@ export function loadDevices(raw, {connector, allowEmpty = false} = {}) {
       // A light and a thermostat may bear the same name ("Lumières entrée" and "Entrée"): "la lumière de l'entrée" keeps only the light, "le chauffage" only the thermostat.
       const o = owners.get(c), lit = t => t === 'light' || t === 'switch';
       const shared = o && o.id !== n.id && ((o.type === 'sensor' && n.type === 'sensor' && !o.name && !names.has(c)) || (lit(o.type) && n.type === 'climate') || (o.type === 'climate' && lit(n.type)));
-      if (o && o.id !== n.id && !shared) fail('Alias ambigu « ' + c + ' » : ' + o.id + ' et ' + n.id);
+      if (o && o.id !== n.id && !shared) throw Object.assign(new Error('Alias ambigu « ' + c + ' » : ' + o.id + ' et ' + n.id), {name: 'DeviceListError', conflict: {alias: c, ids: [o.id, n.id]}});   // conflict: lets the synchronisation withdraw an alias it derived itself
       if (!shared) owners.set(c, {id: n.id, type: n.type, name: names.has(c)});
     }
     devices.push(n);

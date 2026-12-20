@@ -346,7 +346,28 @@ export function computeActive({overrides, excluded = [], inventory, known = new 
   }
   const room = Math.max(0, max - active.length), truncated = Math.max(0, added.length - room);
   const newcomers = added.slice(0, room);
-  const finalList = loadDevices({version: 2, devices: [...active, ...newcomers]}, {connector: 'ha', allowEmpty: source === 'exposed'});
+  // Names and aliases that Talkaz derived itself (room added to a name, "nom + pièce") may collide between two new devices of different families
+  // ("Living room" as a thermostat and as a fan, both in "Salon"). A derived word never sinks the whole list: it is withdrawn from the new devices.
+  // An alias the owner wrote (devices.json, alias HA) stays strict: loadDevices still throws when it collides.
+  const fresh = new Map(newcomers.map(d => [d.id, d]));
+  let finalList;
+  for (let guard = 0; ; guard++) {
+    try { finalList = loadDevices({version: 2, devices: [...active, ...newcomers]}, {connector: 'ha', allowEmpty: source === 'exposed'}); break; }
+    catch (e) {
+      const cf = e.conflict, mine = cf ? cf.ids.map(i => fresh.get(i)).filter(Boolean) : [];
+      if (!mine.length || guard > 2 * newcomers.length + 10) throw e;
+      const fixed = d => canon(d.id) === cf.alias || canon(d.name) === cf.alias;   // the key is its id or its name: the device keeps it
+      const keepers = cf.ids.filter(i => !fresh.has(i) || fixed(fresh.get(i)));   // owner devices, or new devices whose name it is
+      for (const d of mine) {
+        const before = d.aliases.length;
+        d.aliases = d.aliases.filter(x => canon(x) !== cf.alias);
+        if (!d.aliases.length) d.aliases = [d.name];
+        // Two new devices share the same name: the second one takes its entity id as a suffix.
+        if (keepers.length > 1 && fixed(d) && d !== fresh.get(keepers.find(i => fresh.has(i)))) { d.name = d.name + ' (' + d.ref + ')'; d.aliases = d.aliases.filter(x => canon(x) !== canon(d.name)).concat(d.name); }
+        else if (!fixed(d) && d.aliases.length === before && !keepers.length) throw e;
+      }
+    }
+  }
   const commandable = new Set(finalList.filter(d => d.connector === 'ha' && d.permissions.control).map(d => d.ref));
   const fixed = new Set(overrides.map(o => o.ref));   // devices.json decides for these: the switch of the page does not apply
   const voice = exposure ? [...exposure].filter(id => { const dm = id.slice(0, id.indexOf('.')); return CONTROL_DOMAINS_ALL.includes(dm) && needsAllow(dm, regByRef.get(id)); }).sort().map(id => ({entity: id, name: clean(byEntity.get(id)?.attributes?.friendly_name || id).slice(0, 60),

@@ -1,5 +1,8 @@
 # Talkaz
 
+## 1.3.1
+- Correction : sur une installation neuve, deux appareils de même nom dans la même pièce (par exemple un thermostat et un ventilateur « Living room » dans « Salon ») faisaient échouer toute la liste d'appareils. La liste se charge maintenant normalement. Si deux noms sont identiques, le second reçoit le nom de son entité entre parenthèses.
+
 ## 1.3.0
 - Application 1.3.0 : bouton micro au centre de l'écran, ondes qui suivent la voix pendant l'écoute, bouton « Revenir à Home Assistant » au premier lancement.
 Nouveau
