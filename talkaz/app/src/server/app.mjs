@@ -32,6 +32,7 @@ import {createAddressProvider} from './addresses.mjs';
 import {createTlsInfo} from './tls.mjs';
 import {createIngressServer} from './ingress.mjs';
 import {buildGrammarJson} from './grammar.mjs';
+import {notUnderstoodText, unknownWordText, tryLine} from '../core/examples.mjs';
 import {createReadStream} from 'node:fs';
 import {pipeline} from 'node:stream';
 import {VERSION} from '../version.js';
@@ -174,6 +175,10 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
   const apkAllRate = createRateLimit({max: modelOptions.apkAllPerHour ?? 60, windowMs: 3600000, now});   // every APK request, resumes included
   const zipAllRate = createRateLimit({max: modelOptions.zipAllPerHour ?? 60, windowMs: 3600000, now});   // every zip request, resumes included
   let grammar = null;   // {body, sha}, rebuilt on demand after each device-list swap
+  let notUnderstood = null, unknownWord = null, hint = null;   // text of the "not understood" answer, rebuilt on demand after each device-list swap (never on the fast path)
+  const notUnderstoodOf = () => notUnderstood ??= notUnderstoodText(devices);
+  const unknownWordOf = () => unknownWord ??= unknownWordText(devices);
+  const hintOf = () => hint ??= tryLine(devices);
   const grammarOf = () => grammar ??= (body => ({body, sha: createHash('sha256').update(body).digest('hex')}))(buildGrammarJson(devices));
   const maxSessions = config.maxSessions ?? 20;
   const PAIRING_MS = 5 * 60000;   // a session that already has an ACTIVE key can register another only in its first minutes (no silent replacement)
@@ -188,7 +193,7 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
   function applyDevices(list) {
     prepareIndex(list);   // the intent index is built here, not by the first command
     const map = new Map(list.map(d => [d.id, d]));
-    devices = list; byId = map; grammar = null;   // first: the list itself must always be the new one, whatever a later step does
+    devices = list; byId = map; grammar = null; notUnderstood = unknownWord = hint = null;   // first: the list itself must always be the new one, whatever a later step does
     for (const [what, step] of [['connecteur', () => connector.setDevices?.(list)], ['Loxone', () => loxone.setDevices(list)]]) {
       try { step(); } catch (e) { log('Équipements : mise à jour ' + what + ' impossible (' + (e?.name ?? 'erreur') + ')'); }
     }
@@ -576,6 +581,7 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
 
     if (method === 'GET' && path === '/api/config') {
       return send(res, 200, {version: VERSION, mode: config.mode, aiEnabled: Boolean(config.ai), connector: connector.status(), loxone: loxone.status(), sync: sync ? sync.status() : null, deviceSource: config.deviceSource ?? 'devices_json', assist: (a => ({enabled: a.enabled, active: a.active, reason: a.reason}))(assist.state()),
+        hint: hintOf(),
         devices: devices.map(d => ({id: d.id, name: d.name, aliases: d.aliases, room: d.room ?? null, type: d.type, canControl: canControl(d)}))});
     }
     if (method === 'GET' && path.startsWith('/api/model/')) return handleModel(req, res, path, auth);
@@ -603,13 +609,16 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
       }
       // Safety net: the local Assist agent of Home Assistant. Final phrases only (`partial: true` is a live transcription), never with a sensitive word.
       // Not asked either: a phrase that Talkaz rejected on purpose (negation, condition), or that names a device the owner keeps away from the voice.
-      if (data.partial !== true && !isSensitiveText(data.text) && !blocksFallback(data.text, devices, sync?.assist().blocked)) {
+      // A word outside the phone's closed vocabulary ("[unk]"): what the engine understood above runs as before. Past that point nothing guesses (no Assist, no AI).
+      const unk = /\[unk\]/i.test(data.text);
+      if (!unk && data.partial !== true && !isSensitiveText(data.text) && !blocksFallback(data.text, devices, sync?.assist().blocked)) {
         const h = await assist.ask(data.text, whoOf(req, auth));
         if (h) return respond(res, 'ha', t, parseMs, {text: h.text, confirmed: h.confirmed, state: null}, {intent: null, answeredBy: 'ha', haTargets: h.targets.slice(0, 8)});
       }
+      if (unk) return respond(res, 'unrecognized', t, parseMs, {text: unknownWordOf(), confirmed: null, state: null}, {intent: null, proposal: null});
       const proposal = await suggest(data.text).catch(() => null);
       return respond(res, proposal ? 'ai-proposal' : 'unrecognized', t, parseMs, {
-        text: proposal ? 'Confirmez cette intention avant exécution.' : 'Commande non reconnue. Essayez « Allume le salon » ou « Quelle est la température du salon ? ».',
+        text: proposal ? 'Confirmez cette intention avant exécution.' : notUnderstoodOf(),
         confirmed: null, state: null}, {intent: proposal, proposal});
     }
     if (method === 'GET' && path === '/api/me') { const r = homeAdmin.me(auth); return send(res, r.status, r.body); }

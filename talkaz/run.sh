@@ -1,6 +1,6 @@
 #!/bin/bash
 # Talkaz add-on entry point. Reads /data/options.json, never prints a secret.
-# Test hooks: OPTIONS_FILE, DATA_DIR, APP_DIR and CADDYFILE replace /data/options.json, /data, /app and the Caddyfile (test/run-sh.test.mjs).
+# Test hooks: OPTIONS_FILE, DATA_DIR, MIGRATION_DIR, APP_DIR and CADDYFILE replace /data/options.json, /data, /app and the Caddyfile (test/run-sh.test.mjs).
 set -euo pipefail
 OPT="${OPTIONS_FILE:-/data/options.json}"
 DATA="${DATA_DIR:-/data}"
@@ -15,6 +15,20 @@ if [ ! -e "$PANEL_MARK" ]; then
   if [ -e "$DATA/devices.json" ] || [ -e "$DATA/.habitat-voice" ]; then echo done > "$PANEL_MARK"; else echo pending > "$PANEL_MARK"; fi
 fi
 export INGRESS_PANEL_MARK="$PANEL_MARK"
+# One-time data migration (1.3.2, slug habitat-voice -> talkaz). The owner copies the old /data/.habitat-voice to MIGRATION_DIR
+# (/share/talkaz-migration/.habitat-voice). The copy runs only when the source has home.json and the new /data has none. Existing data is never touched.
+# It runs after the mark above (a new /data stays "pending") and before any mkdir. Nothing from the data is printed.
+MIGRATION_SRC="${MIGRATION_DIR:-/share/talkaz-migration}/.habitat-voice"
+if [ -f "$MIGRATION_SRC/home.json" ] && [ ! -e "$DATA/.habitat-voice/home.json" ]; then
+  MIGRATION_TMP="$DATA/.habitat-voice.migrating"
+  rm -rf "$MIGRATION_TMP"
+  if ! { cp -a "$MIGRATION_SRC" "$MIGRATION_TMP" && { [ ! -e "$DATA/.habitat-voice" ] || rmdir "$DATA/.habitat-voice"; } && mv "$MIGRATION_TMP" "$DATA/.habitat-voice"; }; then
+    rm -rf "$MIGRATION_TMP"
+    echo "Échec de la reprise des données de l'ancien module (habitat-voice). Rien n'a été modifié." >&2
+    exit 1
+  fi
+  echo "Données reprises de l'ancien module (habitat-voice)."
+fi
 mkdir -p "$DATA/.habitat-voice" "$DATA/tls" "$DATA/caddy"
 
 # Home Assistant: the long-lived token (ha_token) wins when it is filled (existing house). Else the Supervisor proxy is used

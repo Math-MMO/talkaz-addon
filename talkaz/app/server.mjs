@@ -19,7 +19,7 @@ const devices = loadDevices(raw, {connector: config.mode === 'demo' ? 'demo' : '
 // devices.json holds the owner's settings; the server never writes it. With MODE=ha the active list is synchronised with HA (ADR 0007).
 const app = createApp({config, devices, excluded: config.mode === 'demo' ? [] : loadExcluded(raw), log: m => console.error(m)});
 const port = await app.listen();
-console.log('Habitat Voice ' + VERSION + ' ' + config.mode + ' : http://' + config.host + ':' + port);
+console.log('Talkaz ' + VERSION + ' ' + config.mode + ' : http://' + config.host + ':' + port);
 
 // First start of a new installation: show Talkaz in the Home Assistant sidebar, once (ingress-panel.mjs). Off the path of a command.
 showPanelOnce({supervisor: config.supervisor, markFile: config.panelMarkFile, log: m => console.log(m)}).catch(() => {});

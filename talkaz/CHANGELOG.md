@@ -1,5 +1,14 @@
 # Talkaz
 
+## 1.3.3
+- Application 1.3.1 : l'écran n'affiche plus « [unk] ». Quand un mot est inconnu, il dit « Je ne connais pas ce mot. », comme la voix.
+- Correction : la réponse « Commande non reconnue » donne maintenant des exemples tirés de votre maison, et non plus « Allume le salon ». Aucun appareil sensible n'est cité.
+- Mot inconnu du téléphone : réponse « Je ne connais pas ce mot. Essayez … » au lieu de « [unk] » lu à voix haute.
+
+## 1.3.2
+- Le nom Talkaz partout : journaux, page d'installation, application web, documentation. Le module prend l'identifiant `talkaz`.
+- Reprise unique des données de l'ancien module (`/share/talkaz-migration/.habitat-voice`), si le nouveau module n'a pas encore de données. Le module lit `/share` en lecture seule, le temps de la migration.
+
 ## 1.3.1
 - Correction : sur une installation neuve, deux appareils de même nom dans la même pièce (par exemple un thermostat et un ventilateur « Living room » dans « Salon ») faisaient échouer toute la liste d'appareils. La liste se charge maintenant normalement. Si deux noms sont identiques, le second reçoit le nom de son entité entre parenthèses.
 

@@ -1,7 +1,7 @@
 // Minimal Loxone Miniserver (Gen2, firmware 17) WebSocket client. No npm dependency.
 // Read-only: only the commands in ALLOWED can be sent. Secrets (password, JWT, AES/RSA keys, user salt)
 // are kept in the closure and are never logged, never put in an error message, never returned.
-// Protocol: Loxone "Communicating with the Miniserver" V17 (see the notes in the Habitat Voice docs).
+// Protocol: Loxone "Communicating with the Miniserver" V17 (see the notes in the Talkaz docs).
 import {createCipheriv, createDecipheriv, createHash, createHmac, createPublicKey, publicEncrypt, randomBytes, randomUUID, constants} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 

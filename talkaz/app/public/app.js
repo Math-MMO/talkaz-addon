@@ -1,4 +1,4 @@
-const APP_VERSION='1.3.1'; // aligned with src/version.js by test/version.test.mjs
+const APP_VERSION='1.3.3'; // aligned with src/version.js by test/version.test.mjs
 const $=id=>document.getElementById(id);
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const voiceAvailable=Boolean(SR);
@@ -176,12 +176,12 @@ function renderStatus(){
   const ok=c.connected!==false;
   $('status').textContent=mode+' · '+(ok?(tr||'connecté'):'connecteur déconnecté');
   $('status').classList.toggle('off',!ok);
-  $('version').textContent=config.version?'Habitat Voice v'+config.version:'';
+  $('version').textContent=config.version?'Talkaz v'+config.version:'';
 }
 async function load(){
   try{
     config=await api('/api/config');$('auth').hidden=true;
-    renderStatus();buildChips();
+    renderStatus();buildChips();if(!$('reply').textContent)$('reply').textContent=config.hint||'';
     if($('devicespanel').open)loadSessions();
   }catch(e){
     $('status').textContent='Non connecté';$('status').classList.add('off');
