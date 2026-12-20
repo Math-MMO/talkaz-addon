@@ -45,6 +45,7 @@ function normalizeOne(d, connector) {
   if (!TYPES.includes(d.type)) fail('Type d’appareil interdit : ' + d.id);
   if (!Array.isArray(d.aliases) || d.aliases.length < 1 || d.aliases.some(a => typeof a !== 'string' || !canon(a))) fail('Alias invalides : ' + d.id);
   if (d.room !== undefined && (typeof d.room !== 'string' || d.room.length > 60)) fail('Pièce invalide : ' + d.id);
+  if (d.coverClass !== undefined && (d.type !== 'cover' || typeof d.coverClass !== 'string' || !/^[a-z_]{1,20}$/.test(d.coverClass))) fail('Classe de volet invalide : ' + d.id);
   const isAlarm = d.type === 'alarm';
   const capabilities = isAlarm ? ['alarm'] : d.capabilities ?? defaultCaps(d.type);
   if (!Array.isArray(capabilities) || capabilities.some(c => !CAPABILITIES.includes(c))) fail('Capacité interdite : ' + d.id);
@@ -77,6 +78,7 @@ function normalizeOne(d, connector) {
   if (d.allowSensitive === true) out.allowSensitive = true;
   if (d.gender === 'f') out.gender = 'f';   // optional: feminine name, for the agreement of the answer ("allumée")
   if (d.room !== undefined) out.room = d.room;
+  if (d.coverClass !== undefined) out.coverClass = d.coverClass;   // optional: the HA device_class of a cover; only the group phrases ("ferme tous les volets") read it
   if (d.registryId !== undefined) out.registryId = d.registryId;   // optional HA registry id: lets the synchronisation follow an entity_id rename across restarts
   if (isAlarm) { out.alarm = {confirm: 'biometric'}; out.loxone = d.ref; }   // the monitor follows the control to confirm the state
   else if (d.loxone !== undefined) out.loxone = d.loxone;   // read-only observation of the Miniserver; never sent to clients
@@ -100,10 +102,15 @@ export function loadDevices(raw, {connector, allowEmpty = false} = {}) {
     const n = normalizeOne(d, connector);
     if (ids.has(n.id)) fail('Appareil dupliqué : ' + n.id);
     ids.add(n.id);
+    const names = new Set([n.id, n.name].map(canon));
     for (const c of new Set([n.id, n.name, ...n.aliases].map(canon))) {
       if (!c) fail('Alias vide après normalisation : ' + n.id);
-      if (owners.has(c) && owners.get(c) !== n.id) fail('Alias ambigu « ' + c + ' » : ' + owners.get(c) + ' et ' + n.id);
-      owners.set(c, n.id);
+      // Two read-only sensors may share a word that is an alias for both ("température salon"): the engine then asks which one.
+      // A light and a thermostat may bear the same name ("Lumières entrée" and "Entrée"): "la lumière de l'entrée" keeps only the light, "le chauffage" only the thermostat.
+      const o = owners.get(c), lit = t => t === 'light' || t === 'switch';
+      const shared = o && o.id !== n.id && ((o.type === 'sensor' && n.type === 'sensor' && !o.name && !names.has(c)) || (lit(o.type) && n.type === 'climate') || (o.type === 'climate' && lit(n.type)));
+      if (o && o.id !== n.id && !shared) fail('Alias ambigu « ' + c + ' » : ' + o.id + ' et ' + n.id);
+      if (!shared) owners.set(c, {id: n.id, type: n.type, name: names.has(c)});
     }
     devices.push(n);
   }

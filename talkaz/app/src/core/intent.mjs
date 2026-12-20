@@ -1,5 +1,5 @@
 // Deterministic intent engine: no LLM on the fast path.
-import {normalize, canon} from './text.mjs';
+import {normalize, canon, LIGHT_HINT} from './text.mjs';
 import {canControl, canRead, canAlarm, isSensitiveText} from './devices.mjs';
 import {ACTIVATE_TYPES, PRESS_TYPES, opSpec, validValue, OPERATIONS, VALUE_OPERATIONS} from './families.mjs';
 import {frenchNumber} from './numbers.mjs';
@@ -20,7 +20,7 @@ function indexOf(devices) {
       }
       tokens.push({d, sets});
     }
-    idx = {exact, tokens, byId: new Map(devices.map(d => [d.id, d]))};
+    idx = {exact, tokens, byId: new Map(devices.map(d => [d.id, d])), roomKey: new Map(devices.filter(d => d.room).map(d => [d.id, canon(d.room)]))};
     indexes.set(devices, idx);
   }
   return idx;
@@ -38,7 +38,9 @@ const OPEN_VERBS = ['ouvre', 'ouvrir'], CLOSE_VERBS = ['ferme', 'fermer'];
 const ARM_VERBS = ['active', 'activer', 'arme', 'armer', 'mets', 'mettre'];
 const DISARM_VERBS = ['desactive', 'desactiver', 'desarme', 'desarmer', 'coupe', 'couper', 'eteins', 'eteint', 'eteinds', 'eteindre'];
 const ALARM_ONLY_VERBS = ['arme', 'armer', 'desarme', 'desarmer'];
-const ACTION = new RegExp('^(?:s il te plait )?(' + [...ON_VERBS, ...OFF_VERBS, ...OPEN_VERBS, ...CLOSE_VERBS, ...ALARM_ONLY_VERBS].join('|') + ') (?:moi )?(.+?)(?: s il te plait)?$');
+// Shutter verbs: "monte / remonte le volet" opens it, "baisse / descends le volet" closes it. Only a cover takes them ("baisse le chauffage" is the temperature phrase).
+const COVER_UP_VERBS = ['monte', 'monter', 'remonte', 'remonter'], COVER_DOWN_VERBS = ['baisse', 'baisser', 'descends', 'descend', 'descendre'];
+const ACTION = new RegExp('^(?:s il te plait )?(' + [...ON_VERBS, ...OFF_VERBS, ...OPEN_VERBS, ...CLOSE_VERBS, ...ALARM_ONLY_VERBS, ...COVER_UP_VERBS, ...COVER_DOWN_VERBS].join('|') + ') (?:moi )?(.+?)(?: s il te plait)?$');
 // "quelle l température du salon": the recogniser may insert short filler words (est, l, la, le) after "quel(le)".
 const CHECK = /^(?:quel(?:le)? (?:(?:est|l|la|le) )*|c est quoi |donne moi |verifie |etat de |est ce que )(.+?)(?: est allume[e]?| est eteint[e]?| est active[e]?)?$/;
 // "<device> est allumé" with no verb at the head. Vosk writes "est" as "et": "plafonnier du salon et allume".
@@ -49,17 +51,21 @@ const SCENE_PREFIX = /^(?:(?:la|le|les|l|une|un) )?(?:scenes?|ambiances?|scripts
 
 // Which operation can this device take for this verb? null when none.
 // A verb 'x:<operation>' comes from the special phrases (temperature, volume, pause, dock, press): the family table decides.
+// "allume / éteins" never reaches a heating device unless the phrase or the device name speaks of heating.
+const CLIMATE_WORD = /\b(?:chauffage|thermostat|radiateurs?|clim|climatisation)\b/;
+const climateNamed = d => [d.name, d.ref, ...d.aliases].some(a => CLIMATE_WORD.test(normalize(a)));
 function operationFor(verb, d) {
   if (verb.startsWith('x:')) { const op = verb.slice(2); return canControl(d) && opSpec(d.type, op) ? op : null; }
   if (d.type === 'alarm') return !canAlarm(d) ? null : ARM_VERBS.includes(verb) ? 'arm' : DISARM_VERBS.includes(verb) ? 'disarm' : null;
   if (ALARM_ONLY_VERBS.includes(verb)) return null;
   if (verb === 'state') return canRead(d) ? 'state' : null;
   if (!canControl(d)) return null;
-  const open = OPEN_VERBS.includes(verb), close = CLOSE_VERBS.includes(verb);
+  const open = OPEN_VERBS.includes(verb) || COVER_UP_VERBS.includes(verb), close = CLOSE_VERBS.includes(verb) || COVER_DOWN_VERBS.includes(verb);
   if (d.type === 'cover') return open ? 'on' : close ? 'off' : STOP_VERBS.includes(verb) ? 'stop' : null;   // a cover takes open, close and stop verbs
   if (open || close) return null;
   if (PRESS_TYPES.includes(d.type)) return null;   // a button is pressed by "appuie sur", never by a verb of on/off
   const on = ON_VERBS.includes(verb);
+  if (!on && !OFF_VERBS.includes(verb)) return null;   // any other verb (monte, baisse...) belongs to covers and special phrases
   if (ACTIVATE_TYPES.includes(d.type)) return on ? 'activate' : null;   // a scene or a script is only launched, never "turned off"
   return on ? 'on' : 'off';
 }
@@ -68,7 +74,7 @@ function operationFor(verb, d) {
 // Each returns {verb: 'x:<operation>', target, value?, generic?} or null. `generic`: words that mean "the only device of that family".
 const GENERIC_CLIMATE = /^(?:le |la |l |les )?(?:chauffage|climatisation|clim|thermostat|temperature|radiateurs?)$/;
 const DET = '(?:(?:la|le|les|l|du|de|des|d) )*';
-const P_SET_TEMP = new RegExp('^(?:s il te plait )?(?:regle|regler|mets|met|passe|programme|fixe|positionne) (?:la temperature )?' + DET + '(.+?) (?:a|sur|en) (.+?)(?: degres?| celsius)?(?: s il te plait)?$');
+const P_SET_TEMP = new RegExp('^(?:s il te plait )?(?:regle|regler|mets|met|passe|programme|fixe|positionne) (?:la temperature )?' + DET + '(.+) (?:a|sur|en) (.+?)(?: degres?| celsius)?(?: s il te plait)?$');   // greedy target: the value is the text after the LAST "a" ("salle a manger a 20")
 const P_ADJ_TEMP = new RegExp('^(?:s il te plait )?(monte|augmente|remonte|baisse|diminue|reduis|descends) ' + DET + '(.+?)(?: de (.+?) degres?)?(?: un peu)?(?: s il te plait)?$');
 const P_VOL_SET = new RegExp('^(?:s il te plait )?(?:regle|mets|met|passe|monte|baisse) le (?:volume|son) ' + DET + '(?:(.+?) )?(?:a|sur|en) (.+?)(?: pour cent| pourcent)?(?: s il te plait)?$');
 const P_VOL_ADJ = new RegExp('^(?:s il te plait )?(monte|augmente|baisse|diminue) le (?:volume|son)(?: ' + DET + '(.+?))?(?: s il te plait)?$');
@@ -134,14 +140,100 @@ export function askWhich(list) {
     : 'Lequel : ' + names.slice(0, 4).join(', ') + ' ou ' + (names.length - 4) + ' autre' + (names.length > 5 ? 's' : '') + ' ?';
 }
 
+// ---- group phrases (1.3.0): "éteins toutes les lumières", "ferme les volets de la chambre".
+// A group needs BOTH a group marker (tous, toutes, or the plural article "les") AND a family word. Without both there is no group.
+// Only lights (domain light) and shutters (cover of class shutter, blind, curtain, awning, shade) are grouped, and only when the device is
+// commandable (permissions.control) and not sensitive. A cover whose class is unknown never joins: the code already treats it as sensitive.
+export const GROUP_MAX = 30;   // devices one phrase may reach
+const GROUP_COVER_CLASSES = ['shutter', 'blind', 'curtain', 'awning', 'shade'];
+const GROUP_VERBS = {
+  light: {on: ['allume', 'allumer'], off: ['eteins', 'eteint', 'eteinds', 'eteindre', 'coupe', 'couper']},
+  cover: {on: ['ouvre', 'ouvrir', 'monte', 'monter', 'remonte', 'remonter'], off: ['ferme', 'fermer', 'baisse', 'baisser', 'descends', 'descend', 'descendre']}
+};
+const GROUP_NOUN = {light: '(?:lumieres?|lampes?|eclairages?)', cover: '(?:volets?|stores?|rideaux?)'};
+const GROUP_ANY_NOUN = /\b(?:lumieres?|lampes?|eclairages?|volets?|stores?|rideaux?)\b/;
+const GROUP_VERB_SET = new Set(Object.values(GROUP_VERBS).flatMap(f => [...f.on, ...f.off]));
+const GROUP_FRAME = new RegExp('^(?:s il te plait )?(' + [...GROUP_VERB_SET].join('|') + ') (.+?)(?: s il te plait)?$');
+const GROUP_BODY = {
+  light: new RegExp('^(?:(tous|toutes) (?:les )?|(les) )' + GROUP_NOUN.light + '(?: (.+))?$'),
+  cover: new RegExp('^(?:(tous|toutes) (?:les )?|(les) )' + GROUP_NOUN.cover + '(?: (.+))?$')
+};
+const GROUP_ONE_LIGHT = new RegExp('^(?:(?:la|l) )?' + GROUP_NOUN.light + ' (.+)$');   // "la lumière du salon": a group only when no device bears that name
+const ROOM_PREP = /^(du|de la|de l|des|de|dans le|dans la|dans l|dans les|dans|au|aux|a la|a l|en) (.+)$/;
+const ELIDE = {du: ['du', 'dans le'], au: ['du', 'dans le'], 'de la': ['de la', 'dans la'], 'dans la': ['de la', 'dans la'], 'a la': ['de la', 'dans la'], 'dans le': ['du', 'dans le'],
+  'de l': ['de l’', 'dans l’'], 'dans l': ['de l’', 'dans l’'], 'a l': ['de l’', 'dans l’'], des: ['des', 'dans les'], 'dans les': ['des', 'dans les'], aux: ['des', 'dans les']};
+
 /**
- * Returns {intent} (one device), {ambiguous: [devices]} (nothing must run: ask which) or null.
+ * What a phrase says about a group, from the text alone (no device is read): null (not a group phrase), {deny: true} (negation, condition,
+ * several rooms: nothing runs, Assist is not asked), or {family, operation, verb, plural, house, room, ...}.
+ * `original` is the text as spoken (accents), used only to write the room in the answer.
+ */
+export function parseGroup(s, original = s) {
+  if (!GROUP_ANY_NOUN.test(s)) return null;
+  const m = s.match(GROUP_FRAME);
+  if (!m) return null;
+  const [, verb, body] = m;
+  for (const family of ['light', 'cover']) {
+    const operation = GROUP_VERBS[family].on.includes(verb) ? 'on' : GROUP_VERBS[family].off.includes(verb) ? 'off' : null;
+    if (!operation) continue;
+    const g = body.match(GROUP_BODY[family]);
+    if (!g) {
+      // "la lumière du salon": no marker, so never a group by itself. The caller uses it only when several lights share the room and nothing bears that name.
+      const one = family === 'light' && !DENY.test(s) && body.match(GROUP_ONE_LIGHT), one2 = one && one[1].match(ROOM_PREP);
+      if (!one2 || !canon(one2[2]) || one2[2].split(' ').length > 4) continue;
+      return {...roomOf(family, operation, verb, body, one2, original), plural: false};
+    }
+    if (DENY.test(s)) return {deny: true};   // negation, condition, "et", "puis": nothing runs, and Assist is not asked
+    const tail = g[3];
+    if (tail === undefined) return g[1] ? {family, operation, verb, plural: true, house: true, body} : null;   // "les lumières" alone is never the whole house: only "tous / toutes" is
+    const r = tail.match(ROOM_PREP);
+    // Not a room ("éteins les lumières de la", five words or more, another family word): not a group phrase, the usual path decides.
+    if (!r || !canon(r[2]) || r[2].split(' ').length > 4 || GROUP_ANY_NOUN.test(r[2])) return null;
+    return {...roomOf(family, operation, verb, body, r, original), plural: true};
+  }
+  return null;
+}
+// The room of a group phrase: its key, and the words to say it back ("du salon", "dans le salon").
+function roomOf(family, operation, verb, body, r, original) {
+  const roomWords = r[2].split(' ');
+  // Accents come back from the spoken text: its last words are the room (what follows "s'il te plaît" is cut first).
+  const spoken = String(original).toLowerCase().replace(/[\s,.!?]*s['’ ]?il (?:te|vous) pla[iî]t[\s.!?]*$/, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean).slice(-roomWords.length).join(' ');
+  const [of, inn] = ELIDE[r[1]] ?? ['de', 'dans'], join = a => a.endsWith('’') ? a + spoken : a + ' ' + spoken;
+  // "du salon de la cuisine": a second preposition inside the tail, and no device room that bears the whole tail -> two rooms (checked by the caller).
+  return {family, operation, verb, house: false, room: canon(r[2]), twoRooms: /\b(?:du|de la|de l|des|dans|au|aux|a la|a l)\b/.test(r[2]), label: {of: join(of), in: join(inn)}, body};
+}
+
+/** Devices a group phrase may reach. One pass over the list; room keys come from the index (no canon() per phrase). */
+function groupTargets(g, devices) {
+  const {roomKey} = indexOf(devices);
+  return devices.filter(d => d.permissions.control === true && canControl(d) && !d.allowSensitive && !isSensitiveText(d.name, d.ref, ...d.aliases)
+    && (g.family === 'light' ? d.type === 'light' : d.type === 'cover' && GROUP_COVER_CLASSES.includes(d.coverClass))
+    && (g.house || roomKey.get(d.id) === g.room));
+}
+const groupResult = (g, devices) => ({group: {family: g.family, operation: g.operation, house: g.house, label: g.label ?? null, ids: groupTargets(g, devices).map(d => d.id)}});
+
+/**
+ * Returns {intent} (one device), {ambiguous: [devices]} (nothing must run: ask which), {group} (several devices, see parseGroup) or null.
  * A device is chosen on an exact match of its id, name or alias, or on a partial match that names one device only
  * (two words or more, in order, never a sensitive device). Several partial matches: ask which.
+ * A group phrase ("éteins toutes les lumières", "ferme les volets du salon") reaches the group, except when a device bears exactly that name.
  */
 export function resolveIntent(text, devices) {
   const s = normalize(text);
   if (!s) return null;
+  const g = parseGroup(s, text);
+  if (g?.deny) return null;
+  if (g?.twoRooms && !(r => [...r.values()].includes(g.room))(indexOf(devices).roomKey)) return null;   // two rooms are refused
+  // A name always beats the group: a device that answers to the whole phrase ("Lumières salon") is that device.
+  const named = g && !g.house && (idx => [...(idx.exact.get(canon(g.body)) ?? [])].some(id => { const d = idx.byId.get(id); return d && (g.family === 'light' ? d.type === 'light' || d.type === 'switch' : d.type === 'cover') && operationFor(g.verb, d); }))(indexOf(devices));
+  if (g?.plural && !named) return groupResult(g, devices);
+  const r = resolveSingle(s, devices);
+  // "allume la lumière du salon": several lights in the room and no device with that name -> the lights of the room.
+  if (g && !g.plural && !named && r?.ambiguous) { const gr = groupResult(g, devices); if (gr.group.ids.length >= 2) return gr; }
+  return r;
+}
+
+function resolveSingle(s, devices) {
   // Special phrases first (temperature, volume, pause, dock, press). Nothing found: the generic verbs below get their chance.
   const sp = special(s);
   if (sp) {
@@ -155,9 +247,26 @@ export function resolveIntent(text, devices) {
   return resolveTarget({verb: 'state', target: s, denied: s, sensorOnly: true}, devices);   // bare "température du couloir": a sensor name alone is a question
 }
 
-function resolveTarget({verb, target, denied, sensorOnly, value, generic}, devices) {
-  // Deny ambiguous, conditional, negated and multi-step commands; no guessed actions.
-  if (DENY.test(denied)) return null;
+// Deny ambiguous, conditional, negated and multi-step commands; no guessed actions. A DENY word that belongs to the name of the one device
+// found ("avant film", "salle de bain et douche") does not count: the name is removed, then the rest of the phrase is tested.
+function resolveTarget(req, devices) {
+  const denyHit = DENY.test(req.denied);
+  const r = resolveCore(req, devices);
+  if (!denyHit) return r;
+  const d = r?.intent && devices.find(x => x.id === r.intent.id);
+  if (!d) return null;
+  let rest = ' ' + normalize(req.denied) + ' ';
+  for (const n of [d.name, ...d.aliases, d.ref].map(normalize).filter(Boolean).sort((a, b) => b.length - a.length)) rest = rest.replaceAll(' ' + n + ' ', '  ');
+  return DENY.test(rest) ? null : r;
+}
+
+function resolveCore({verb, target, denied, sensorOnly, value, generic}, devices) {
+  // "la lumière du salon": only a light or a switch answers. A heating device answers "allume / éteins" only when heating is named.
+  const lightOnly = !verb.startsWith('x:') && verb !== 'state' && LIGHT_HINT.test(normalize(target));
+  const climateOk = d => d.type !== 'climate' || verb.startsWith('x:') || verb === 'state' || CLIMATE_WORD.test(normalize(target)) || climateNamed(d);
+  // A device that names light itself ("Lumière tamisée" the scene, "Éclairage de Noël" the virtual switch, "Lumières ventilateur" the fan) stays reachable.
+  const namesLight = d => [d.name, ...d.aliases].some(a => LIGHT_HINT.test(normalize(a)));
+  const allowed = d => (!lightOnly || d.type === 'light' || d.type === 'switch' || namesLight(d)) && climateOk(d);
   const {exact, tokens, byId} = indexOf(devices);
   // "la scène nuit de la chambre" and "nuit de la chambre" name the same scene. A bare key obtained by removing
   // "scène"/"ambiance" can only target a scene: "active la scène salon" must never switch the salon light.
@@ -180,7 +289,7 @@ function resolveTarget({verb, target, denied, sensorOnly, value, generic}, devic
     if (!k) continue;
     const ids = exact.get(k);
     if (!ids) continue;
-    const list = [...ids].map(id => byId.get(id)).filter(d => (!sceneOnly || ACTIVATE_TYPES.includes(d.type)) && (!sensorOnly || READ_ONLY_TYPES.includes(d.type)) && operationFor(verb, d));
+    const list = [...ids].map(id => byId.get(id)).filter(d => (!sceneOnly || ACTIVATE_TYPES.includes(d.type)) && (!sensorOnly || READ_ONLY_TYPES.includes(d.type)) && allowed(d) && operationFor(verb, d));
     if (!list.length) continue;
     if (list.length > 1) return choices(list);
     const intent = intentFor(list[0]);
@@ -192,10 +301,11 @@ function resolveTarget({verb, target, denied, sensorOnly, value, generic}, devic
   const last = keys.at(-1);
   if (!last.k) return null;
   const want = last.k.split(' ');
-  const list = tokens.filter(({d, sets}) => (!last.sceneOnly || ACTIVATE_TYPES.includes(d.type)) && operationFor(verb, d) && sets.some(words => want.every(w => words.includes(w)))).map(t => t.d);
+  const list = tokens.filter(({d, sets}) => (!last.sceneOnly || ACTIVATE_TYPES.includes(d.type)) && allowed(d) && operationFor(verb, d) && sets.some(words => want.every(w => words.includes(w)))).map(t => t.d);
   if (list.length > 1) {
     // A sensitive device counts in the ambiguity but is never offered: fewer than two safe choices -> do nothing.
-    const safe = list.filter(partialOk);
+    // A read (verb 'state') may also list sensors: reading never acts.
+    const safe = list.filter(d => partialOk(d) || (verb === 'state' && READ_ONLY_TYPES.includes(d.type) && !d.allowSensitive && !isSensitiveText(d.name, d.ref, ...d.aliases)));
     return safe.length > 1 ? choices(safe) : null;
   }
   // Exactly one device: run it only for a request of two words or more, said in the order of a name or alias, with at most one word of
@@ -230,6 +340,8 @@ export function blocksFallback(text, devices, extraNames = []) {
   const s = normalize(text);
   if (!s) return false;
   // A phrase with a command word and a DENY word ("ne mets pas", "puis", "sauf", "si") was refused on purpose: Assist would only guess what it means.
+  // A group phrase that Talkaz understood (or refused on purpose) is never given to Assist, which would guess the rooms.
+  if (parseGroup(s, text)?.deny) return true;
   if (DENY.test(s) && (ACTION.test(s) || CHECK.test(s) || STATE_END.test(s) || special(s) || s.split(' ').some(w => ACTION_WORDS.has(w)))) return true;
   const c = ' ' + canon(text) + ' ';
   if (blockedFormsOf(devices).some(f => c.includes(f))) return true;

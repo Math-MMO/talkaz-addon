@@ -52,7 +52,7 @@ export function ingressDisplayName(req) {
  * @param {object} o {allowed: string[], admin (home-admin), accounts, sessions, keys, connector, loxone, config, homeId, homeName, version, tlsInfo, addresses, log}
  * @returns {http.Server} not listening yet
  */
-export function createIngressServer({allowed, admin, accounts, sessions, connector, loxone, config, homeId, homeName, version, tlsInfo, addresses, alarmFiles = [], requireUser = true, assist = null, sync = null, apk = null, voiceAllow = null, journal = () => true, log = () => {}}) {
+export function createIngressServer({allowed, admin, accounts, sessions, connector, loxone, config, homeId, homeName, version, tlsInfo, addresses, alarmFiles = [], requireUser = true, assist = null, sync = null, apk = null, voiceAllow = null, phrases = null, journal = () => true, log = () => {}}) {
   const send = (res, status, body, type = 'application/json; charset=utf-8') => {
     res.writeHead(status, {'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': CSP});
     res.end(typeof body === 'string' ? body : JSON.stringify(body));
@@ -115,6 +115,7 @@ export function createIngressServer({allowed, admin, accounts, sessions, connect
       }
       if (method === 'GET' && path === '/api/state') return send(res, 200, await state());
       if (method === 'GET' && path === '/api/alarm-history') return send(res, 200, {events: readAlarmHistory({files: alarmFiles, sessions})});
+      if (method === 'GET' && path === '/api/phrases') return send(res, 200, {phrases: phrases ? phrases.list() : []});
       if (method === 'GET' && path === '/api/devices') return send(res, 200, {devices: admin.devicesView({session: null}, {withCode: false})});
       const mutates = method === 'POST' || method === 'DELETE';
       if (mutates && req.headers['x-talkaz-ingress'] !== '1') return send(res, 403, {error: 'Requête refusée.'});

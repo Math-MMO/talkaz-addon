@@ -4,9 +4,10 @@ import {readFile} from 'node:fs/promises';
 import {timingSafeEqual, createHash, randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {resolve, extname, sep, dirname, join} from 'node:path';
-import {blocksFallback, resolveIntent, validateIntent, askWhich, prepareIndex, pronounOperation, pronounIntent} from '../core/intent.mjs';
+import {blocksFallback, resolveIntent, validateIntent, askWhich, prepareIndex, pronounOperation, pronounIntent, GROUP_MAX} from '../core/intent.mjs';
 import {canControl, canAlarm, isSensitiveText} from '../core/devices.mjs';
-import {ACTIVATE_TYPES} from '../core/families.mjs';
+import {ACTIVATE_TYPES, FAMILIES} from '../core/families.mjs';
+import {normalize} from '../core/text.mjs';
 import {createAssistFallback} from './assist-fallback.mjs';
 import {aggregate, toCsv, sanitizeClientTrace, createTraceStore} from '../core/metrics.mjs';
 import {createConnector} from '../connectors/index.mjs';
@@ -23,6 +24,7 @@ import {createChallenges, createNonces, createRateLimit, createAlarmAudit, verif
 import {createModelStore, serveFile} from './model.mjs';
 import {createApkStore} from './apk.mjs';
 import {createVoiceAllow} from './voice-allow.mjs';
+import {createPhraseHistory} from './phrase-history.mjs';
 import {AccountStore} from './accounts.mjs';
 import {createHomeAdmin} from './home-admin.mjs';
 import {loadHomeId} from './home.mjs';
@@ -33,6 +35,20 @@ import {buildGrammarJson} from './grammar.mjs';
 import {createReadStream} from 'node:fs';
 import {pipeline} from 'node:stream';
 import {VERSION} from '../version.js';
+
+// The answer names the family when the device name does not ("Salon" the thermostat: « Chauffage Salon allumé »), and says nothing twice ("Lampe salon").
+const FAMILY_WORDS_RE = {
+  light: /lumi|lampe|eclairage|plafonnier|applique|spot|lustre|\bled\b|ruban|suspension|lampadaire|reglette|\btube\b|veilleuse|guirlande/, switch: /prise|interrupteur|switch/, input_boolean: /interrupteur|virtuel|bascule/,
+  climate: /chauffage|thermostat|radiateur|clim|convecteur|plancher|poele|pac\b/, cover: /volet|store|rideau|portail|garage|porte|baie|fenetre|brise/,
+  fan: /ventilateur|vmc|hotte|extracteur|brasseur/, humidifier: /humidificateur|deshumidificateur/, media_player: /lecteur|enceinte|\btele\b|\btv\b|musique|radio|barre|ampli|sonos|chromecast/,
+  vacuum: /aspirateur|robot|roomba/
+};
+export function spokenName(d) {
+  const label = FAMILIES[d.type]?.label;
+  if (!label) return d.name;
+  const n = normalize(d.name);
+  return n.includes(normalize(label)) || FAMILY_WORDS_RE[d.type]?.test(n) ? d.name : label[0].toUpperCase() + label.slice(1) + ' ' + d.name;
+}
 
 const publicDir = fileURLToPath(new URL('../../public/', import.meta.url));
 const mime = {'.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.mjs': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json'};
@@ -71,6 +87,7 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
     ? {url: config.haUrl, token: config.haToken, wsUrl: config.haWsUrl ?? undefined, wsTimeoutMs: config.haWsTimeoutMs} : {confirmDelayMs: config.demoConfirmDelayMs});
   const sessions = new SessionStore({file: config.sessionFile, now, log});
   const traces = createTraceStore({dir: config.benchDir, log});
+  const phrases = createPhraseHistory();   // the last 20 phrases, in memory only (the administrator's page)
   // The active list. Replaced as a whole (applyDevices), never edited: a command in progress keeps the device it started with.
   let devices = ownerDevices;
   let byId = new Map(devices.map(d => [d.id, d]));
@@ -343,7 +360,7 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
       if (reason === 'cancelled') return;
       traces.append({source: 'loxone', traceId, device: d.id, loxMs, loxState, loxOverlap, haConfirmMs: fin.confirmMs, loxStatus: reason === 'seen' || reason === 'timeout' ? reason : 'down'});
     });
-    const okText = d.name + (d.type === 'cover' ? (op === 'on' ? ' ouvert' : ' fermé') : d.type === 'vacuum' ? (op === 'on' ? ' démarré' : ' arrêté') : op === 'on' ? ' allumé' : ' éteint') + (d.gender === 'f' ? 'e.' : '.');
+    const okText = spokenName(d) + (d.type === 'cover' ? (op === 'on' ? ' ouvert' : ' fermé') : d.type === 'vacuum' ? (op === 'on' ? ' démarré' : ' arrêté') : op === 'on' ? ' allumé' : ' éteint') + (d.gender === 'f' ? 'e.' : '.');
     if (pendingResult) {
       const entry = registerLate(traceId, owner);
       final.then(fin => {
@@ -357,6 +374,53 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
     return f.confirmed
       ? {text: okText, state: op, confirmed: true, timings, traceId, loxStatus}
       : {text: d.name + ' : commande envoyée, état non confirmé.', state: null, confirmed: false, timings, traceId, loxStatus};
+  }
+
+  // ---- group phrases (1.3.0): "éteins toutes les lumières", "ferme les volets de la chambre" ----
+  // The group is resolved by the engine in one pass over the device list (no network). Here every call starts at once (Promise.allSettled), each with the
+  // same confirmation delay and the same state check as a single device. A success is said only for the states that are confirmed.
+  const GROUP_WORDS = {light: {noun: ['lumière', 'lumières'], fem: true, on: 'allumé', off: 'éteint'}, cover: {noun: ['volet', 'volets'], fem: false, on: 'ouvert', off: 'fermé'}};
+  async function commandOne(d, op) {
+    const ms = d.type === 'cover' ? Math.max(config.confirmTimeoutMs, COVER_CONFIRM_MS) : config.confirmTimeoutMs;
+    const wait = connector.waitForState(d.ref, op, ms);   // armed before sending, like a single device
+    const final = Promise.resolve(wait).catch(() => ({confirmed: false})).then(c => Boolean(c.confirmed));
+    try { await connector.execute(d.ref, op); } catch { wait.cancel?.(); return {d, confirmed: false}; }
+    return {d, confirmed: await final};
+  }
+  /** The answer of a group: only confirmed states count as done. `done` = confirmed devices (already in the state, or confirmed after the command). */
+  function groupSummary(g, total, done, failed) {
+    const w = GROUP_WORDS[g.family], word = w[g.operation] + (w.fem ? 'e' : ''), agreed = n => word + (n > 1 ? 's' : ''), noun = n => w.noun[n > 1 ? 1 : 0];
+    if (!failed.length) return done + ' ' + noun(done) + ' ' + agreed(done) + '.';
+    const [a, b] = failed.slice(0, 2).map(spokenName), rest = failed.length - 2;
+    const who = failed.length === 1 ? a + ' ne répond pas.' : failed.length === 2 ? a + ' et ' + b + ' ne répondent pas.' : a + ', ' + b + ' et ' + rest + ' autre' + (rest > 1 ? 's' : '') + ' ne répondent pas.';
+    return (done === 0 ? (w.fem ? 'Aucune ' : 'Aucun ') + noun(1) + ' ' + agreed(1) + ' sur ' + total + '.' : done + ' ' + noun(done) + ' sur ' + total + ' ' + agreed(done) + '.') + ' ' + who;
+  }
+  async function groupCommand(res, t, parseMs, g, data, owner) {
+    const w = GROUP_WORDS[g.family], targets = g.ids.map(id => byId.get(id)).filter(Boolean), op = g.operation, refs = targets.map(d => d.ref);
+    const extra = {intent: null, group: {family: g.family, operation: op, scope: g.house ? 'house' : 'room', refs, label: (g.house ? 'Toute la maison' : g.label.bare ?? g.label.of) + ' : ' + w.noun[1]}};
+    const answer = (route, r) => respond(res, route, t, parseMs, {confirmed: null, state: null, ...r}, extra);
+    const where = g.house ? '' : ' ' + g.label.of;
+    if (!targets.length) return answer('local', {text: 'Je ne trouve pas de ' + w.noun[0] + ' ' + (g.house ? 'dans la maison' : g.label.in) + '.', confirmed: false});
+    if (targets.length > GROUP_MAX) return answer('local', {text: 'Phrase trop large : ' + targets.length + ' ' + w.noun[1] + '. Précise la pièce.', confirmed: false});
+    // Already in the asked state (a live, non-stale state): nothing is sent for it.
+    const inState = d => { const st = connector.getState?.(d.ref); return Boolean(st) && st.source !== 'stale' && st.value === op; };
+    const todo = targets.filter(d => !inState(d)), already = targets.length - todo.length;
+    const word = w[op] + (w.fem ? 'e' : '');
+    if (!todo.length) return answer('local', {text: targets.length > 1 ? (w.fem ? 'Toutes les lumières' : 'Tous les volets') + where + ' sont ' + word + 's.' : (w.fem ? 'La lumière' : 'Le volet') + where + ' est ' + word + '.', state: op, confirmed: true});
+    const traceId = randomUUID(), tArm = performance.now(), confirmMs = Math.max(...todo.map(d => d.type === 'cover' ? Math.max(config.confirmTimeoutMs, COVER_CONFIRM_MS) : config.confirmTimeoutMs));
+    // Every call starts now, none waits for another. Never rejects: a call that fails counts as a device that does not answer.
+    const all = Promise.allSettled(todo.map(d => commandOne(d, op))).then(rs => rs.map((x, i) => x.status === 'fulfilled' ? x.value : {d: todo[i], confirmed: false}));
+    const finish = rs => { const failed = rs.filter(x => !x.confirmed).map(x => x.d), done = already + rs.length - failed.length; return {text: groupSummary(g, targets.length, done, failed), confirmed: !failed.length, state: failed.length ? null : op}; };
+    let softTimer;
+    const soft = softMs < confirmMs ? new Promise(ok => { softTimer = setTimeout(ok, softMs, null); }) : new Promise(() => {});
+    const f = await Promise.race([all, soft]);
+    clearTimeout(softTimer);
+    if (f === null) {
+      const entry = registerLate(traceId, owner);
+      all.then(rs => { const r = finish(rs); entry.finish({...r, timings: {confirmMs: r1(performance.now() - tArm)}}); traces.append({source: 'late', traceId, confirmed: r.confirmed, confirmMs: r1(performance.now() - tArm)}); });
+      return answer('local', {text: todo.length + ' commande' + (todo.length > 1 ? 's' : '') + ' envoyée' + (todo.length > 1 ? 's' : '') + ', j’attends la confirmation.', pending: true, traceId, timings: {}});
+    }
+    return answer('local', {...finish(f), traceId, timings: {confirmMs: r1(performance.now() - tArm)}});
   }
 
   // ---- alarm execution. Reached by "active l'alarme" (arm) and by a valid signed confirmation (disarm), never by anything else. ----
@@ -431,8 +495,17 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
     // Who answered: Talkaz (the local engine), Home Assistant (Assist fallback), or the AI (a proposal to confirm). Shown quietly on the phone.
     const answeredBy = extra.answeredBy ?? (route === 'ai-proposal' ? 'ai' : route === 'ha' ? 'ha' : 'talkaz');
     send(res, 200, {...rest, ...extra, answeredBy, ...(loxStatus ? {loxStatus} : {}), route, timings, serverMs, traceId});
+    // The phrase of the administrator's page: one push in memory, never on the disk. A live partial transcription is not a phrase.
+    const ph = res.talkazPhrase;
+    if (ph) {
+      const dev = extra.intent?.id ? byId.get(extra.intent.id) : null, grp = extra.group;
+      phrases.push({at: new Date().toISOString(), text: ph.text, device: dev ? {name: dev.name, ref: dev.ref ?? dev.id} : grp ? {name: grp.label, ref: 'groupe'} : null, refs: grp?.refs, operation: extra.intent?.operation ?? grp?.operation, value: extra.intent?.value,
+        by: r.status === 'refused' ? 'refused' : route === 'ambiguous' ? 'ambiguous' : answeredBy === 'ha' ? 'assist' : answeredBy === 'ai' ? 'ai' : route === 'local' ? 'talkaz' : 'none', phone: ph.phone});
+    }
     // Fire-and-forget trace; never awaited, never on the critical path.
-    traces.append({source: 'server', traceId, route, confirmed: r.confirmed ?? null, ...(r.pending ? {pending: true} : {}), transport: connector.status().transport, ...(loxStatus ? {loxStatus} : {}), ...timings});
+    // A group phrase is traced with the list of its refs. The phrase itself stays in memory (phrase history), never on disk.
+    traces.append({source: 'server', traceId, route, confirmed: r.confirmed ?? null, ...(r.pending ? {pending: true} : {}), ...(extra.group ? {device: extra.group.refs.join(' '), refs: extra.group.refs} : {}),   // the phrase itself stays in memory (phrase history), never on disk
+      transport: connector.status().transport, ...(loxStatus ? {loxStatus} : {}), ...timings});
   }
 
   // Model routes: authenticated like commands (checked by the caller). The zip is streamed, never held in memory.
@@ -510,7 +583,11 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
     if (method === 'POST' && path === '/api/command') {
       const data = await readBody(req), t = performance.now();
       if (typeof data?.text !== 'string' || data.text.length > 300) throw new HttpError(400, 'Commande invalide');
+      if (data.partial !== true) res.talkazPhrase = {text: data.text, phone: auth.session?.label};
       const resolved = resolveIntent(data.text, devices), intent = resolved?.intent, parseMs = performance.now() - t;
+      // Master rule: a live transcription (`partial: true`) never runs an action, for one device, a group, the alarm or a pronoun. Nothing is sent to a connector.
+      if (data.partial === true && !resolved?.ambiguous && (resolved?.group || intent || pronounOperation(data.text))) return respond(res, 'unrecognized', t, parseMs, {text: 'Transcription provisoire : rien n’est exécuté.', confirmed: null, state: null}, {intent: null});
+      if (resolved?.group) return groupCommand(res, t, parseMs, resolved.group, data, ownerOf(auth));
       // Several devices match: nothing runs, the user is asked which one.
       if (resolved?.ambiguous) return respond(res, 'ambiguous', t, parseMs, {text: askWhich(resolved.ambiguous), confirmed: null, state: null},
         {intent: null, ambiguous: resolved.choices.slice(0, 8)});
@@ -690,11 +767,11 @@ export function createApp({config, devices: ownerDevices, excluded = [], connect
   });
 
   // The installer page: its own listener, only for the ingress gateway. Not behind Caddy, never on the phones' port.
-  const ingressServer = config.ingress ? createIngressServer({allowed: config.ingress.allowed, admin: homeAdmin, accounts, sessions, connector, loxone, config, homeId, homeName, version: VERSION, tlsInfo, addresses, requireUser: config.ingress.requireUser !== false, log, assist, sync, apk, voiceAllow, journal: row => adminAudit.append(row),
+  const ingressServer = config.ingress ? createIngressServer({allowed: config.ingress.allowed, admin: homeAdmin, accounts, sessions, connector, loxone, config, homeId, homeName, version: VERSION, tlsInfo, addresses, requireUser: config.ingress.requireUser !== false, log, assist, sync, apk, voiceAllow, phrases, journal: row => adminAudit.append(row),
     alarmFiles: [config.alarmEventsFile ?? join(dirname(auditFile), 'alarm-events.jsonl'), auditFile]}) : null;
 
   return {
-    server, ingressServer, assist, sessions, connector, traces, loxone, sync, model, apk, accounts, homeAdmin, homeId, adminAudit,
+    server, ingressServer, phrases, assist, sessions, connector, traces, loxone, sync, model, apk, accounts, homeAdmin, homeId, adminAudit,
     /** Context of the owner commands run inside the server (add-on stdin). */
     adminContext: () => ({sessions, keys, pin, audit, accounts, adminAudit, resetLoginLimit: () => loginRate.reset(), now, onKeysChanged: () => sweepNotifications()}),
     get devices() { return devices; },

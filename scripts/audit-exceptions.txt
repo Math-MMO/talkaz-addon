@@ -5,3 +5,5 @@
 talkaz/app/src/server/config.mjs|172\.30\.32\.2
 talkaz/app/src/server/ingress.mjs|172\.30\.32\.2
 talkaz/config.yaml|172\.30\.32\.2
+# Mot générique français (réglette LED), dans la liste des synonymes de famille de la réponse vocale.
+talkaz/app/src/server/app.mjs|light: /lumi\|lampe\|eclairage.*reglette

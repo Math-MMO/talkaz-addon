@@ -3,7 +3,7 @@
 // HA-specific formats live here, in the connector layer: the engine and the server only see the normalised model.
 import {canon, normalize} from '../core/text.mjs';
 import {loadDevices, isSensitiveText, SENSITIVE_COVER_CLASSES, MAX_DEVICES} from '../core/devices.mjs';
-import {SENSITIVE_DOMAINS as FAMILY_SENSITIVE, CONTROL_DOMAINS_ALL, ACTIVATE_TYPES, PRESS_TYPES} from '../core/families.mjs';
+import {FAMILIES, SENSITIVE_DOMAINS as FAMILY_SENSITIVE, CONTROL_DOMAINS_ALL, ACTIVATE_TYPES, PRESS_TYPES} from '../core/families.mjs';
 
 const CONTROL_DOMAINS = ['light', 'switch', 'fan', 'cover', 'media_player', 'scene'];
 // Never imported as control (SECURITY §6): they need an explicit confirmation policy and an ADR first.
@@ -12,6 +12,16 @@ const SENSITIVE_DOMAINS = ['alarm_control_panel', 'lock', 'camera', 'siren'];
 const NAME_CHECKED = ['switch', 'cover', 'scene', 'input_boolean', 'humidifier', 'vacuum', 'script', 'button', 'climate'];
 // Families that run arbitrary things in HA: never commandable by the voice until the administrator says so.
 export const NEEDS_ALLOW = ['script', 'button'];
+/**
+ * Entities that the voice may not command until the administrator allows them (exposed mode): scripts and buttons, the switches of an add-on
+ * (platform hassio: Frigate, ...) and every entity of category config or diagnostic. `entry` is the registry entry (may be missing).
+ */
+export const needsAllow = (domain, entry) => NEEDS_ALLOW.includes(domain) || (domain === 'switch' && entry?.platform === 'hassio') || entry?.entity_category === 'config' || entry?.entity_category === 'diagnostic';
+// A lock that only belongs to a plug ("child lock") is not a security device: HA files it as a configuration entity.
+// Plain on/off things ("Cuisine" as a light and as a plug) can be the same thing seen twice; a thermostat or a shutter is another family.
+const SWITCHABLE = ['light', 'switch', 'input_boolean', 'fan', 'humidifier'];
+const familyOf = domain => SWITCHABLE.includes(domain) ? 'switchable' : domain;
+const isChildLock = e => e?.entity_category === 'config' || e?.translation_key === 'child_lock';
 const SENSOR_CLASSES = {temperature: 'température', humidity: 'humidité'};
 const PRIORITY = Object.fromEntries(['light', 'switch', 'fan', 'cover', 'media_player', 'scene', 'sensor'].map((t, i) => [t, i]));
 // Technical settings that HA exposes as plain switches (no entity_category).
@@ -22,6 +32,26 @@ const words = s => normalize(s).split(' ').filter(Boolean);
 const clean = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 const slug = entityId => entityId.replace('.', '_');
 const dropArticle = s => s.replace(/^(?:(?:la|le|les|un|une)\s+|l['’]\s*)/i, '').trim();
+
+// A word that names a whole family ("chauffage", "volet"): never an alias of one device, it would aim "éteins le chauffage" at a single zone.
+const GENERIC_WORDS = new Set(['chauffage', 'thermostat', 'radiateur', 'clim', 'climatisation', 'climatiseur', 'lumiere', 'eclairage', 'lampe', 'ampoule', 'musique', 'enceinte', 'aspirateur',
+  'volet', 'store', 'prise', 'ventilateur', 'tele', 'television', 'humidificateur', 'interrupteur', 'lecteur', 'scene', 'script', 'bouton', 'capteur', 'radio', 'barre de son',
+  ...Object.values(FAMILIES).map(f => normalize(f.label))]);
+const isGeneric = f => { const n = normalize(dropArticle(f)); return GENERIC_WORDS.has(n) || (n.endsWith('s') && GENERIC_WORDS.has(n.slice(0, -1))); };
+
+// Technical identifiers HA puts in device names and makers: an IP or MAC address, a hexadecimal id, a code made mostly of digits, "Unknown manufacturer".
+export function isNoiseName(f) {
+  const t = clean(f);
+  if (!t) return true;
+  if (/^unknown(?:\s+manufacturer)?$/i.test(t)) return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(t)) return true;                              // IPv4
+  if (/^\[?[0-9a-f]*(?::[0-9a-f]*){2,}\]?(?:%\w+)?$/i.test(t)) return true;                  // IPv6 and MAC with ":"
+  if (/^[0-9a-f]{2}(?:[-.][0-9a-f]{2}){5}$/i.test(t)) return true;                               // MAC with "-" or "."
+  const compact = t.replace(/[\s\-_.:]/g, '');
+  if (/^[0-9a-f]{6,}$/i.test(compact) && /\d/.test(compact)) return true;                        // hexadecimal id
+  const digits = (compact.match(/\d/g) ?? []).length, letters = (compact.match(/\p{L}/gu) ?? []).length;
+  return digits >= 3 && digits > letters;                                                         // "NPX542-180"
+}
 
 // Remove the room words from a name ("Salle de bain Plafonnier" -> "Plafonnier").
 function withoutRoom(name, room) {
@@ -74,7 +104,7 @@ export function proposeDevices({states, entities = [], devices = [], areas = [],
 
   // Devices that own a camera, lock, alarm or siren: nothing of theirs is imported.
   const sensitiveDevices = new Set();
-  for (const s of states) if (sensitiveDomains.includes(s.entity_id.split('.')[0])) { const di = reg.get(s.entity_id)?.device_id; if (di) sensitiveDevices.add(di); }
+  for (const s of states) if (sensitiveDomains.includes(s.entity_id.split('.')[0])) { const r = reg.get(s.entity_id); if (r?.device_id && !(s.entity_id.startsWith('lock.') && isChildLock(r))) sensitiveDevices.add(r.device_id); }
 
   const existingList = existing?.devices ?? [];
   const existingRefs = new Set(existingList.map(d => d.ref));
@@ -106,7 +136,7 @@ export function proposeDevices({states, entities = [], devices = [], areas = [],
     if (!exposed && e?.hidden_by) { exclude('caché', id); continue; }
     if (!exposed && e?.entity_category) { exclude('catégorie ' + e.entity_category, id); continue; }
     if (!exposed && domain === 'switch' && TECHNICAL.test(name + ' ' + id)) { exclude('réglage technique (switch)', id); continue; }
-    const c = {entity: id, domain, name, room: roomOf(e, name), cls, unavailable: s.state === 'unavailable' || Boolean(a.restored)};
+    const c = {entity: id, domain, name, room: roomOf(e, name), cls, restricted: Boolean(exposed) && needsAllow(domain, e), unavailable: s.state === 'unavailable' || Boolean(a.restored)};
     if (exposed) {   // what HA knows about this entity: the aliases the owner wrote, the device name, the maker ("Dyson")
       const dv = dev.get(e?.device_id);
       c.haAliases = haAliases[id] ?? [];
@@ -129,14 +159,14 @@ export function proposeDevices({states, entities = [], devices = [], areas = [],
   const conflicts = [], seen = new Map();   // seen: canon(name)|room -> first new device
   for (const c of cands) {
     c.id = slug(c.entity);
-    const k = canon(c.name);
-    const ex = exKeys.find(x => x.keys.has(k) && sameRoom(x.d.room, c.room));
-    const prev = seen.get(k + '|' + (c.room ?? ''));
+    const k = canon(c.name);   // a duplicate is a device of the same family: a light and a thermostat with the same name are two devices
+    const ex = exKeys.find(x => x.keys.has(k) && sameRoom(x.d.room, c.room) && familyOf(x.d.type) === familyOf(c.domain));
+    const prev = seen.get(k + '|' + (c.room ?? '') + '|' + familyOf(c.domain));
     if (c.sensitive) c.review = c.sensitive;
     else if (ex || prev) {
       c.review = 'doublon probable de ' + (ex ? ex.d.id : prev.id);
       conflicts.push({kind: 'doublon', id: c.id, of: ex ? ex.d.id : prev.id, name: c.name, room: c.room});
-    } else seen.set(k + '|' + (c.room ?? ''), c);
+    } else seen.set(k + '|' + (c.room ?? '') + '|' + familyOf(c.domain), c);
   }
   const live = cands.filter(c => !c.review);
   const nameCount = new Map();
@@ -151,9 +181,12 @@ export function proposeDevices({states, entities = [], devices = [], areas = [],
   }
   // Last resort: any name still colliding gets its entity id.
   const taken = new Map();
+  const famOf = new Map([...exKeys.map(x => [x.d.id, familyOf(x.d.type)]), ...cands.map(c => [c.id, familyOf(c.domain)])]);
   for (const c of cands) {
     let k = canon(c.displayName);
-    if ((owners.has(k) && owners.get(k) !== c.id) || (taken.has(k) && taken.get(k) !== c.id) || !k) { c.displayName = c.name + ' (' + c.entity + ')'; k = canon(c.displayName); }
+    // A rename is for a collision inside one family: a light "Lumières entrée" and a thermostat "Entrée" share a canon but are told apart by the family word.
+    const sameFam = o => famOf.get(o) === familyOf(c.domain);
+    if ((owners.has(k) && owners.get(k) !== c.id && sameFam(owners.get(k))) || (taken.has(k) && taken.get(k) !== c.id && sameFam(taken.get(k))) || !k) { c.displayName = c.name + ' (' + c.entity + ')'; k = canon(c.displayName); }
     taken.set(k, c.id); owners.set(k, c.id);
   }
 
@@ -163,37 +196,41 @@ export function proposeDevices({states, entities = [], devices = [], areas = [],
   for (const {d, keys} of exKeys) for (const k of keys) claim(k, d.id);
   const forms = c => {
     const out = [c.displayName, c.name, ...(c.haAliases ?? [])];
+    const derived = [];   // words HA did not give as a name or an alias: dropped when generic or technical
     const takesCommands = c.domain !== 'sensor' && c.domain !== 'binary_sensor';   // a sensor adds no device-level word (device name, maker) that would take it from the device it belongs to
-    if (takesCommands && c.deviceName && canon(c.deviceName) !== canon(c.name)) out.push(c.deviceName);
+    if (takesCommands && c.deviceName && canon(c.deviceName) !== canon(c.name)) derived.push(c.deviceName);
     // "allume le dyson": only a device that takes commands carries the maker; a Dyson sensor beside a Dyson fan does not take the word from it.
     // Two commandable devices of the same maker claim it both, and the claim rules below drop it (never a guess).
-    if (c.maker && canon(c.maker).length >= 3 && takesCommands) out.push(c.maker);
+    if (c.maker && canon(c.maker).length >= 3 && takesCommands) derived.push(c.maker);
     const bare = withoutRoom(c.name, c.room);
-    if (bare && canon(bare)) { out.push(bare); if (c.room) out.push(bare + ' ' + c.room); }
+    if (bare && canon(bare)) { derived.push(bare); if (c.room) out.push(bare + ' ' + c.room); }
     const short = c.name.replace(/\s*\([^)]*\)/g, '').trim();
-    if (short && short !== c.name) out.push(short);
-    if (c.domain === 'scene' || c.domain === 'script') { const p = bare.replace(/^(?:sc[eè]ne|script)\s+/i, ''); if (p) out.push(p); }
+    if (short && short !== c.name) derived.push(short);
+    if (c.domain === 'scene' || c.domain === 'script') { const p = bare.replace(/^(?:sc[eè]ne|script)\s+/i, ''); if (p) derived.push(p); }
     if (c.domain === 'sensor' && c.room) out.push(SENSOR_CLASSES[c.cls] + ' ' + c.room);
+    out.push(...derived.filter(f => !isNoiseName(f) && !isGeneric(f)));
     return out.map(dropArticle).concat(out).map(clean).filter(f => canon(f));
   };
   for (const c of live) { c.forms = forms(c); for (const f of c.forms) claim(canon(f), c.id); }
   const droppedAliases = new Map();
+  const sensorIds = new Set(live.filter(c => c.domain === 'sensor').map(c => c.id));   // read-only: two sensors may share a word, the question then asks which one
   const proposals = cands.map(c => {
     let aliases;
     if (c.review) aliases = [c.entity.replace(/[._]/g, ' ')];
     else {
       aliases = [];
       for (const f of c.forms) {
-        const k = canon(f), others = [...claimers.get(k)].filter(o => o !== c.id);
+        const k = canon(f), others = [...claimers.get(k)].filter(o => o !== c.id && !(sensorIds.has(c.id) && sensorIds.has(o)));
         const isName = k === canon(c.displayName);   // a name always beats someone else's alias
         if (!isName && (others.length || (owners.has(k) && owners.get(k) !== c.id))) { droppedAliases.set(k, [...(droppedAliases.get(k) ?? []), c.id]); continue; }
         if (!aliases.some(a => canon(a) === k)) aliases.push(f);
       }
     }
     // A script or a button can do anything (open a lock): in the exposed mode it is read-only until the administrator allows it (voice-allow, page d'installation).
-    const control = c.domain !== 'sensor' && !c.review && (!exposed || !NEEDS_ALLOW.includes(c.domain) || voiceAllowed.has(c.entity));
+    const control = c.domain !== 'sensor' && !c.review && (!c.restricted || voiceAllowed.has(c.entity));
     const d = {id: c.id, name: c.displayName, type: c.domain};
     if (c.room) d.room = c.room;
+    if (c.domain === 'cover' && c.cls) d.coverClass = c.cls;
     d.aliases = aliases;
     const act = ACTIVATE_TYPES.includes(c.domain), prs = PRESS_TYPES.includes(c.domain);
     d.capabilities = act ? ['activate'] : prs ? ['press'] : c.domain === 'sensor' ? ['read'] : ['on_off', 'read'];
@@ -241,6 +278,9 @@ export function computeActive({overrides, excluded = [], inventory, known = new 
   const regById = new Map(entities.filter(e => e.id).map(e => [e.id, e]));
   const nextKnown = new Map(known);
   const clsOf = (id, attrs) => coverClass(attrs ?? byEntity.get(id)?.attributes, regByRef.get(id));
+  // The HA area of an entity (its own, else its device's), lower case: the room of an override that does not name one. Registry data only, no I/O.
+  const areaNames = new Map(areas.map(a => [a.area_id, a.name])), devById = new Map(devices.map(x => [x.id, x]));
+  const areaOf = ref => { const e = regByRef.get(ref), a = e?.area_id ?? devById.get(e?.device_id)?.area_id; return a && areaNames.has(a) ? String(areaNames.get(a)).toLowerCase() : null; };
   // A registry entry without a state is an entity HA has not loaded yet (restart): it still exists unless disabled.
   const exists = ref => byEntity.has(ref) || (regByRef.has(ref) && !regByRef.get(ref).disabled_by);
   const domainOf = ref => ref.slice(0, ref.indexOf('.'));
@@ -253,7 +293,7 @@ export function computeActive({overrides, excluded = [], inventory, known = new 
   }
 
   // 1. The owner's devices. All of them reserve their names, even those that are unavailable now.
-  const owners = new Map();
+  const owners = new Map(), famById = new Map(overrides.map(o => [o.id, familyOf(o.type)]));   // famById: a light and a thermostat may share a name, two lights may not
   for (const o of overrides) for (const k of keysOf(o)) owners.set(k, o.id);
   const active = [], unavailable = [], followed = [], aliasesAdded = [], downgraded = [], taken = new Set();
   for (const o of overrides) {
@@ -265,6 +305,8 @@ export function computeActive({overrides, excluded = [], inventory, known = new 
     const a = byEntity.get(r.ref)?.attributes ?? {}, haName = clean(a.friendly_name);
     const d = {...o, aliases: [...o.aliases], permissions: {...o.permissions}, ref: r.ref};
     if (r.from) followed.push({id: o.id, from: r.from, to: r.ref});
+    if (!d.room) { const ar = areaOf(r.ref); if (ar) d.room = ar.slice(0, 60); }   // group phrases ("les lumières du salon") need the room
+    if (d.type === 'cover') { const cc = clsOf(r.ref); if (cc) d.coverClass = cc; }   // the live class wins over the file
     const k = canon(haName);
     if (k && !keysOf(d).includes(k) && !owners.has(k)) { d.aliases.push(haName); owners.set(k, d.id); aliasesAdded.push({id: d.id, alias: haName}); }
     if (source === 'exposed') for (const al of haAliases[r.ref] ?? []) {   // the aliases the owner wrote in HA join the override, when nobody owns them
@@ -289,16 +331,17 @@ export function computeActive({overrides, excluded = [], inventory, known = new 
   const current = new Map(active.map(d => [d.id, d]));
   const reserved = overrides.map(o => current.get(o.id) ?? o);
   const proposal = proposeDevices({states, entities, devices, areas, existing: {devices: reserved}, skipRefs: skip, ...(source === 'exposed' ? {exposed: exposure, haAliases, voiceAllowed} : {})});
-  const ids = new Set(overrides.map(o => o.id)), added = [], skipped = [];
+  const ids = new Set(overrides.map(o => o.id)), added = [], skipped = [], sensorAlias = new Map();   // alias key -> 'sensor' while only sensors hold it
   for (const p of proposal.added) {
     const own = [...new Set([canon(p.id), canon(p.name)])];
-    if (ids.has(p.id) || own.some(k => !k || owners.has(k))) { skipped.push({ref: p.ref, why: 'nom ou identifiant déjà pris'}); continue; }
-    const aliases = p.aliases.filter(x => { const k = canon(x); return k && !owners.has(k) && !own.includes(k); });
+    if (ids.has(p.id) || own.some(k => !k || (owners.has(k) && famById.get(owners.get(k)) === familyOf(p.type)))) { skipped.push({ref: p.ref, why: 'nom ou identifiant déjà pris'}); continue; }
+    const aliases = p.aliases.filter(x => { const k = canon(x); return k && (!owners.has(k) || (p.type === 'sensor' && sensorAlias.get(k) === 'sensor')) && !own.includes(k); });
     const seen = new Set(), unique = aliases.filter(x => { const k = canon(x); if (seen.has(k)) return false; seen.add(k); return true; });
     const d = {...p, aliases: unique.length ? unique : [p.name]};
     delete d.review; delete d.note;
     try { loadDevices({version: 2, devices: [d]}, {connector: 'ha'}); } catch (e) { skipped.push({ref: p.ref, why: e.message}); continue; }
-    ids.add(d.id); for (const k of [...own, ...unique.map(canon)]) owners.set(k, d.id);
+    ids.add(d.id); famById.set(d.id, familyOf(d.type)); for (const k of own) owners.set(k, d.id);
+    for (const k of unique.map(canon)) { if (d.type === 'sensor' && (!owners.has(k) || sensorAlias.get(k) === 'sensor')) sensorAlias.set(k, 'sensor'); if (!owners.has(k)) owners.set(k, d.id); }
     added.push(d);
   }
   const room = Math.max(0, max - active.length), truncated = Math.max(0, added.length - room);
@@ -306,7 +349,7 @@ export function computeActive({overrides, excluded = [], inventory, known = new 
   const finalList = loadDevices({version: 2, devices: [...active, ...newcomers]}, {connector: 'ha', allowEmpty: source === 'exposed'});
   const commandable = new Set(finalList.filter(d => d.connector === 'ha' && d.permissions.control).map(d => d.ref));
   const fixed = new Set(overrides.map(o => o.ref));   // devices.json decides for these: the switch of the page does not apply
-  const voice = exposure ? [...exposure].filter(id => NEEDS_ALLOW.includes(id.slice(0, id.indexOf('.')))).sort().map(id => ({entity: id, name: clean(byEntity.get(id)?.attributes?.friendly_name || id).slice(0, 60),
+  const voice = exposure ? [...exposure].filter(id => { const dm = id.slice(0, id.indexOf('.')); return CONTROL_DOMAINS_ALL.includes(dm) && needsAllow(dm, regByRef.get(id)); }).sort().map(id => ({entity: id, name: clean(byEntity.get(id)?.attributes?.friendly_name || id).slice(0, 60),
     type: id.slice(0, id.indexOf('.')), allowed: commandable.has(id), fixed: fixed.has(id)})) : [];
   // Names HA's Assist would answer to but that the owner kept away from the voice: entities set aside in devices.json (`excluded`). Used to keep the fallback away from them.
   const blocked = [...skip].filter(ref => byEntity.has(ref)).flatMap(ref => [clean(byEntity.get(ref).attributes?.friendly_name), ...(haAliases[ref] ?? [])]).filter(Boolean).map(x => x.slice(0, 60)).slice(0, 200);
@@ -333,6 +376,9 @@ export function sensitiveExposed(exposure, byEntity, regByRef = new Map(), {haAl
   if (!exposure) return [];
   const out = [];
   for (const id of exposure) {
+    // An entity with no state, disabled or removed (still exposed in HA's list) does nothing: Assist cannot run it, it no longer cuts the fallback.
+    // A restored entity (a lock after a restart of HA) stays sensitive: it comes back to life as soon as its integration loads.
+    if (!byEntity.has(id) || regByRef.get(id)?.disabled_by) continue;
     const domain = id.slice(0, id.indexOf('.')), st = byEntity.get(id), a = st?.attributes, cls = coverClass(a, regByRef.get(id));
     const wording = isSensitiveText(a?.friendly_name, id, ...(haAliases[id] ?? []));   // an access word in the name or in an alias HA knows
     // A cover of an unknown class counts as sensitive too (the class is read again at every synchronisation): it may be a garage door.
@@ -345,7 +391,7 @@ export function sensitiveExposed(exposure, byEntity, regByRef = new Map(), {haAl
       : NEEDS_ALLOW.includes(domain) && !(commandable?.has(id)) ? domain + ' non autorisé'
       : domain === 'switch' && wording ? 'switch nom sensible'
       : null;
-    if (family) out.push({entity: id, name: clean(a?.friendly_name || id).slice(0, 60), family});
+    if (family) out.push({entity: id, name: clean(a?.friendly_name || regByRef.get(id)?.name || regByRef.get(id)?.original_name || id).slice(0, 60), family});
   }
   return out.sort((a, b) => a.entity.localeCompare(b.entity));
 }

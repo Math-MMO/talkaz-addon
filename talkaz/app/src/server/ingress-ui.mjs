@@ -112,6 +112,12 @@ export const html = `<!doctype html>
   </section>
 
   <section>
+    <h2>Dernières phrases</h2>
+    <p class="note">Les 20 dernières phrases dites à la maison, de la plus récente à la plus ancienne. Elles restent en mémoire : un redémarrage du module les efface. Rien n’est écrit sur le disque.</p>
+    <ul id="phrases" class="rows"></ul>
+  </section>
+
+  <section>
     <h2>Historique de l’alarme</h2>
     <p class="note">Les 50 derniers événements, du plus récent au plus ancien. Cette liste se lit seulement.</p>
     <ul id="history" class="rows"></ul>
@@ -355,7 +361,22 @@ export const js = `'use strict';
       li.appendChild(left); li.appendChild(tag); ul.appendChild(li);
     });
   }
-  function loadHistory() { return api('api/alarm-history').then(function (h) { renderHistory(h.events); }, function () {}); }
+  function loadHistory() { api('api/phrases').then(function (p) { renderPhrases(p.phrases || []); }, function () {}); return api('api/alarm-history').then(function (h) { renderHistory(h.events); }, function () {}); }
+  var BY = {talkaz: 'Talkaz', assist: 'Secours Assist', refused: 'Refus', ambiguous: 'Ambiguïté', ai: 'Proposition IA', none: 'Non reconnue'};
+  // Every text from the phone goes through textContent: the page never builds HTML from a phrase.
+  function renderPhrases(list) {
+    var ul = $('phrases'); ul.textContent = '';
+    if (!list.length) { var li0 = document.createElement('li'); li0.textContent = 'Aucune phrase pour le moment.'; ul.appendChild(li0); return; }
+    list.forEach(function (p) {
+      var li = document.createElement('li'), left = document.createElement('div'), t = document.createElement('div'), w = document.createElement('div'), tag = document.createElement('span');
+      left.className = 'main'; t.textContent = '« ' + p.text + ' »';
+      var dev = p.device ? p.device.name + ' (' + (p.refs ? p.refs.join(', ') : p.device.ref) + ')' + (p.operation ? ' · ' + p.operation + (p.value !== null ? ' ' + p.value : '') : '') : 'aucun appareil';
+      w.className = 'when'; w.textContent = when(p.at) + ' · ' + dev + (p.phone ? ' · ' + p.phone : '');
+      left.appendChild(t); left.appendChild(w);
+      tag.className = 'tag' + (p.by === 'refused' ? ' refused' : ''); tag.textContent = BY[p.by] || p.by;
+      li.appendChild(left); li.appendChild(tag); ul.appendChild(li);
+    });
+  }
 
   function showCommission(c) {
     qrAdmins = admins;

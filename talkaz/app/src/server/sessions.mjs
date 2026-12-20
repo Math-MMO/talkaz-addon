@@ -14,7 +14,7 @@ export class SessionStore {
   constructor({file, now = Date.now, log = () => {}, io = {}} = {}) {   // io: file reads and stats, replaceable by the tests
     if (!file) throw Error('SESSION_FILE requis');
     this.file = file; this.now = now; this.log = log;
-    this.byHash = new Map(); this.mtime = 0; this.known = new Set(); // known: hashes seen in the file at the last read/write
+    this.byHash = new Map(); this.persistedAt = new Map(); this.mtime = 0; this.known = new Set(); // known: hashes seen in the file at the last read/write
     this.writeChain = Promise.resolve(); this.watchTimer = null; this.writing = 0; this.gen = 0; this.io = {stat, readFile, ...io};   // writing: persists queued or running
     this.#load(this.#readSync());
   }
@@ -23,9 +23,10 @@ export class SessionStore {
     catch (e) { if (e.code !== 'ENOENT') this.log('Fichier de sessions illisible'); return null; }
   }
   #load(data) {
-    this.byHash.clear(); this.known = new Set();
+    const before = new Map(this.byHash);   // the file may be older than the memory on lastSeenAt: keep the later time
+    this.byHash.clear(); this.persistedAt.clear(); this.known = new Set();
     for (const s of data?.sessions ?? []) {
-      if (typeof s?.id === 'string' && /^[0-9a-f]{64}$/.test(s.hash) && [s.createdAt, s.lastSeenAt, s.expiresAt].every(Number.isFinite) && !this.#expired(s)) { this.byHash.set(s.hash, s); this.known.add(s.hash); }
+      if (typeof s?.id === 'string' && /^[0-9a-f]{64}$/.test(s.hash) && [s.createdAt, s.lastSeenAt, s.expiresAt].every(Number.isFinite) && !this.#expired(s)) { this.persistedAt.set(s.hash, s.lastSeenAt); const m = before.get(s.hash); if (m && m.id === s.id) s.lastSeenAt = Math.max(s.lastSeenAt, m.lastSeenAt); this.byHash.set(s.hash, s); this.known.add(s.hash); }
     }
   }
   #expired(s) { const t = this.now(); return t >= s.expiresAt || t >= s.createdAt + ABSOLUTE_MS; }
@@ -85,7 +86,7 @@ export class SessionStore {
   async create(label = 'Appareil') {
     const token = randomBytes(32).toString('base64url'), t = this.now();
     const s = {id: randomBytes(9).toString('base64url'), hash: sha(token), label: String(label).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 60) || 'Appareil', createdAt: t, lastSeenAt: t, expiresAt: Math.min(t + SLIDING_MS, t + ABSOLUTE_MS)};
-    this.byHash.set(s.hash, s);
+    this.byHash.set(s.hash, s); this.persistedAt.set(s.hash, t);
     await this.#persist();
     return {token, session: s};
   }
@@ -95,10 +96,14 @@ export class SessionStore {
     if (typeof token !== 'string' || !TOKEN_RE.test(token)) return null;
     const h = sha(token), s = this.byHash.get(h);
     if (!s) return null;
-    if (this.#expired(s)) { this.byHash.delete(h); this.#persist(); return null; }
+    if (this.#expired(s)) { this.byHash.delete(h); this.persistedAt.delete(h); this.#persist(); return null; }
     const t = this.now();
-    if (t - s.lastSeenAt >= TOUCH_EVERY_MS) {
-      s.lastSeenAt = t; s.expiresAt = Math.min(t + SLIDING_MS, s.createdAt + ABSOLUTE_MS);
+    // lastSeenAt moves at every request, in memory only. The renewal and the disk write stay hourly (persistedAt: the last time the file got this session).
+    const last = this.persistedAt.get(h) ?? s.lastSeenAt;
+    s.lastSeenAt = Math.max(s.lastSeenAt, t);
+    if (t - last >= TOUCH_EVERY_MS) {
+      s.expiresAt = Math.min(t + SLIDING_MS, s.createdAt + ABSOLUTE_MS);
+      this.persistedAt.set(h, t);
       this.#persist();
       onRenew?.(s);
     }
@@ -106,10 +111,10 @@ export class SessionStore {
   }
   list() { return [...this.byHash.values()].filter(s => !this.#expired(s)).map(({hash, ...rest}) => rest); }
   async revoke(id) {
-    for (const [h, s] of this.byHash) if (s.id === id) { this.byHash.delete(h); await this.#persist(); return true; }
+    for (const [h, s] of this.byHash) if (s.id === id) { this.byHash.delete(h); this.persistedAt.delete(h); await this.#persist(); return true; }
     return false;
   }
-  async revokeAll() { const n = this.byHash.size; this.byHash.clear(); await this.#persist(); return n; }
+  async revokeAll() { const n = this.byHash.size; this.byHash.clear(); this.persistedAt.clear(); await this.#persist(); return n; }
 }
 
 export function parseCookie(header, name = COOKIE_NAME) {
